@@ -147,12 +147,19 @@ type fdbState struct {
 }
 
 type member struct {
-	ID         string `json:"processGroupID"`
-	RemovedAt  any    `json:"removalTimestamp"`
-	Conditions []struct {
-		Type string `json:"type"`
-		Time int64  `json:"timestamp"`
-	} `json:"processGroupConditions"`
+	ID         string            `json:"processGroupID"`
+	RemovedAt  any               `json:"removalTimestamp"`
+	Conditions []memberCondition `json:"processGroupConditions"`
+}
+
+type memberCondition struct {
+	Type string `json:"type"`
+	Time int64  `json:"timestamp"`
+}
+
+// gone: its pod and data are removed, and the others have all copies. The FoundationDB operator forgets it some minutes later.
+func (m *member) gone() bool {
+	return slices.ContainsFunc(m.Conditions, func(c memberCondition) bool { return c.Type == "ResourcesTerminating" })
 }
 
 // failing since when, or never.
@@ -235,6 +242,9 @@ func (p *pass) replaceMembers(ctx context.Context, u *unstructured.Unstructured,
 	}
 	// Each time: a pod may have been made again without the label.
 	for _, id := range leaving {
+		if x := known[id]; x != nil && x.gone() && s.Status.Health.FullReplication {
+			continue
+		}
 		note = fmt.Sprintf("FoundationDB works. Member %s is being replaced; with a machine lost, this waits for a new one", id)
 		if err := p.labelMember(ctx, id); err != nil {
 			return note, err

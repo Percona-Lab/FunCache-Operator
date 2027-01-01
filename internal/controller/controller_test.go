@@ -367,7 +367,10 @@ func TestReplacingAMember(tt *testing.T) {
 		var l []any
 		for _, id := range ids {
 			m := map[string]any{"processGroupID": id, "processGroupConditions": []any{}}
-			if id == "storage-1" {
+			if since < 0 && id == "storage-1" {
+				m["processGroupConditions"] = []any{map[string]any{"type": "ResourcesTerminating", "timestamp": time.Now().Unix()}}
+				m["removalTimestamp"] = time.Now().Format(time.RFC3339)
+			} else if id == "storage-1" {
 				m["processGroupConditions"] = []any{map[string]any{"type": "MissingProcesses", "timestamp": time.Now().Add(-since).Unix()}}
 			}
 			l = append(l, m)
@@ -396,6 +399,10 @@ func TestReplacingAMember(tt *testing.T) {
 	}
 	// One at a time, and forgotten when done.
 	t.run()
+	t.condition(t.cluster().Status.Conditions, "FoundationDBReady", "True", "Degraded")
+	state(-1, "storage-1", "storage-2", "storage-3", "storage-4")
+	t.run()
+	t.condition(t.cluster().Status.Conditions, "FoundationDBReady", "True", "Ready")
 	state(0, "storage-2", "storage-3", "storage-4")
 	t.run()
 	if r := removing(); len(r) != 0 {
