@@ -71,7 +71,7 @@ metadata:
   name: cache
 spec:
   crVersion: 0.1.0              # filled in by the operator if empty
-  image: ghcr.io/percona-lab/funcache:27.1.2
+  image: ghcr.io/fundataworks/funcache:27.1.2
   pause: false
   updateStrategy: RollingUpdate # or OnDelete
   unsafeFlags: {}               # proxySize, cacheNodeSize, foundationdbSize
@@ -324,5 +324,4 @@ FunCache is experimental, and so is this. `v1alpha1` may change without conversi
 | | Question | Proposal | Otherwise |
 |---|---|---|---|
 | 1 | FoundationDB operator as a prerequisite for the tier | yes, installed by one documented command | FunCache gets another store for rules and the list of nodes, such as Kubernetes itself or etcd. More work there, one large dependency fewer |
-| 2 | Where images are | `ghcr.io/percona-lab` | another organization, as this is not a Percona product |
-| 3 | A group and its cluster in one namespace at first | yes | namespaces of tenants from the start: RBAC and Secrets need more thought |
+| 2 | A group and its cluster in one namespace at first | yes | namespaces of tenants from the start: RBAC and Secrets need more thought |

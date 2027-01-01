@@ -42,7 +42,7 @@ P0 is needed for the first usable version of the operator, P1 before anybody sho
 **Now:** releases are archives. There is no image.
 
 **Required**
-- The release workflow publishes one image for `linux/amd64` and `linux/arm64`, for example `ghcr.io/percona-lab/funcache:27.1.2`. A published version tag never changes. A build of `main` gets its own tag, such as `main-<commit>`.
+- The release workflow publishes one image for `linux/amd64` and `linux/arm64`, for example `ghcr.io/fundataworks/funcache:27.1.2`. A published version tag never changes. A build of `main` gets its own tag, such as `main-<commit>`.
 - It contains the build *with* FoundationDB and `libfdb_c`; the same image runs `serve`, `node` and the CLI.
 - It runs as a numeric user that is not root (`USER 1001:1001`), and also as **any other user id**, with a read-only root file system, without capabilities and without privilege escalation: the *restricted* profile of the Pod Security Standards. The only places it writes to are those named in its configuration, and `/tmp`.
 - `ENTRYPOINT ["funcache"]`. As process 1 it handles SIGTERM, and nothing in the operator relies on a shell.
