@@ -1,32 +1,51 @@
 # What FunCache needs to run well on Kubernetes
 
 A specification for the developers of [FunCache](https://github.com/Percona-Lab/FunCache), written for the operator described in [design.md](design.md).
-It is based on FunCache commit `0caf1a6` (27.1.2-dev, January 1, 2027). Statements about present behaviour come from reading that source. Items marked **Seen** were then confirmed with the release 27.1.1 on a Kubernetes cluster: [results](phase0-results.md). Where another statement turns out to be wrong, the *required* behaviour still counts.
 
-**Update, January 1, 2027, 20:00: the six P0 items are in `main`** (`cbc0668`) and work with the operator: image, health, draining, start in any order, secrets from files, cluster file. Two things were found while using them:
+**As of January 1, 2027, FunCache `5ee2300`.** Items 1 to 8 are done, thank you. What follows first is what is open now.
 
-- **An empty cluster file ends the process** ("fdb.cluster is empty"), while a missing one is waited for. The FoundationDB operator creates its ConfigMap with an empty value first. Please wait for that, too, when `[health]` is on. The operator works around it: it starts no pods until the file has content.
-- **After draining, the client sees error 2013 and not 4031** (PyMySQL 1.1, MySQL 8.4, 40 clients): the next statement fails with "Lost connection to MySQL server during query". No transaction was broken. Check whether the packet with 4031 gets lost if the socket is closed right after it, or whether this is only how PyMySQL reports it.
+## Open now
 
-Next in importance for the operator: [9](#9-reload-without-a-restart) (each new tenant replaces all proxies now), [15](#15-export-import-and-removal) (a new tenant with an old name gets old rules), [8](#8-cache-nodes-ready-means-refilled), [10](#10-status-for-programs).
+### Bugs
+
+| | What happens | What should happen |
+|---|---|---|
+| **B1** | **An empty cluster file ends the process.** A missing one is waited for since `82ffc8b`, but with an empty one `funcache serve` and `funcache node` end at the start: "/etc/funcache/fdb/fdb.cluster is empty" (`ensure!` in `src/cache/cluster_file.rs`). Seen on Kubernetes as a crash loop of all pods: the FoundationDB operator makes its ConfigMap with an empty value first, and fills it in later. Our operator works around it by starting no pods until the file has content; with `clusterFileFrom` it cannot | with `[health]` on, treat empty or incomplete like missing: wait, and say so once per minute |
+| **B2** | `docs/shared-cache.md`, "Settings": the paragraph "Nodes can share one configuration file" stands in the middle of the table, so the last two rows are not shown as a table | move it below |
+
+### Requests, the most useful first
+
+| | Item | Why now |
+|---|---|---|
+| 1 | [9 Reload without a restart](#9-reload-without-a-restart) | every new tenant, changed address and new certificate replaces all proxies and disconnects all clients of all tenants once. Adding and removing groups helps most, then certificates. `funcache check` is small and useful by itself: today, a mistake in the settings of one tenant is only found when a new proxy does not start |
+| 2 | [15 Removal of a group's data](#15-export-import-and-removal) | a new tenant with the name of a former one gets its rules, and maybe its results. `purge --server-group` first; export and import can wait |
+| 3 | [11 Rules with an owner](#11-rules-with-an-owner) | the base for rules as Kubernetes resources, the main part of version 0.2 of the operator |
+| 4 | [10 Status for programs](#10-status-for-programs) | the operator reads `/v1/status` now and passes on texts |
+| 5 | [20 Names with several addresses](#20-smaller-items), [12 `KILL` behind a load balancer](#12-kill-and-cancel-behind-a-load-balancer), [16 Memory](#16-memory-within-a-container-limit), [14 Versions](#14-promises-about-versions) | needed before anybody should call it beta |
+| 6 | the rest | |
+
+### What the tests with the operator showed
+
+Draining works: about 128,000 transactions of 40 clients while proxies were replaced for a new tenant, a new image, and by scaling, and none was broken. Health endpoints, secrets from files, the read-only cluster file and the image do what the operator needs, in the *restricted* profile and with FoundationDB 8.0.1. All results: [status](status.md). Items 7 and 8 came later; the operator does not use them yet, and we have not tested them.
 
 ## How to use this
 
 - Each item says what is needed and how to know that it is done. Names of settings, paths and fields are proposals: if another name fits FunCache better, use it and tell us.
 - **Nothing may change for people who run FunCache without Kubernetes.** Every new setting is off by default, or its default is today's behaviour, unless the item says otherwise.
+- Statements about present behaviour in the items come from commit `0caf1a6`; those marked **Seen** were confirmed on a Kubernetes cluster with 27.1.1: [results](phase0-results.md).
 - Most of this helps with systemd, Docker and Nomad as well. Nothing should depend on the Kubernetes API: FunCache must not talk to it.
 - Every item needs a test, documentation, and a line in `docs/releases.md`.
 
-| | Item | Priority | The operator without it |
+| | Item | Priority or state | The operator without it |
 |---|---|---|---|
-| [1](#1-container-image) | Container image | **P0** | cannot start |
-| [2](#2-health-endpoints) | Health endpoints, for proxies and cache nodes | **P0** | cannot tell a working pod from a broken one |
-| [3](#3-draining-connections) | Draining connections | **P0** | every update breaks running transactions |
-| [4](#4-start-in-any-order) | Start in any order | **P0** | crash loops when FoundationDB is late |
-| [5](#5-secrets-from-files) | Secrets from files | **P0** | passwords in the middle of a configuration file |
-| [6](#6-cluster-file-of-foundationdb) | Cluster file on a read-only mount, and newer client library | **P0** | needs an init container; clients can hang |
-| [7](#7-cache-nodes-a-name-apart-from-the-address) | Cache nodes: a name apart from the address | P1 | a restarted node is found late |
-| [8](#8-cache-nodes-ready-means-refilled) | Cache nodes: ready means refilled | P1 | updating all nodes can lose most results |
+| [1](#1-container-image) | Container image | done | |
+| [2](#2-health-endpoints) | Health endpoints, for proxies and cache nodes | done | |
+| [3](#3-draining-connections) | Draining connections | done | |
+| [4](#4-start-in-any-order) | Start in any order | done | |
+| [5](#5-secrets-from-files) | Secrets from files | done | |
+| [6](#6-cluster-file-of-foundationdb) | Cluster file on a read-only mount, and newer client library | done | |
+| [7](#7-cache-nodes-a-name-apart-from-the-address) | Cache nodes: a name apart from the address | done | |
+| [8](#8-cache-nodes-ready-means-refilled) | Cache nodes: ready means refilled | done | |
 | [9](#9-reload-without-a-restart) | Reload without a restart | P1 | a new tenant or certificate disconnects everybody |
 | [10](#10-status-for-programs) | Status for programs | P1 | has to guess from texts |
 | [11](#11-rules-with-an-owner) | Rules with an owner | P1 | declared and live rules overwrite each other |
@@ -40,149 +59,41 @@ Next in importance for the operator: [9](#9-reload-without-a-restart) (each new 
 | [19](#19-maximum-age-of-connections) | Maximum age of connections | P2 | new proxies stay idle after scaling out |
 | [20](#20-smaller-items) | Smaller items; the first, names with several addresses, is P1 | P2 | |
 
-P0 is needed for the first usable version of the operator, P1 before anybody should call it beta. A good order: 1, 2, 4, 5, 6 (small), 3, then P1 as listed.
+P1 is needed before anybody should call the operator beta.
 
 ---
 
 ## 1. Container image
 
-**Now:** releases are archives. There is no image.
-
-**Required**
-- The release workflow publishes one image for `linux/amd64` and `linux/arm64`, for example `ghcr.io/fundataworks/funcache:27.1.2`. A published version tag never changes. A build of `main` gets its own tag, such as `main-<commit>`.
-- It contains the build *with* FoundationDB and `libfdb_c`; the same image runs `serve`, `node` and the CLI.
-- It runs as a numeric user that is not root (`USER 1001:1001`), and also as **any other user id**, with a read-only root file system, without capabilities and without privilege escalation: the *restricted* profile of the Pod Security Standards. The only places it writes to are those named in its configuration, and `/tmp`.
-- `ENTRYPOINT ["funcache"]`. As process 1 it handles SIGTERM, and nothing in the operator relies on a shell.
-- Labels `org.opencontainers.image.version`, `.revision`, `.source`, `.licenses`.
-- Small base with regular security updates, such as `debian:12-slim` or distroless with glibc ≥ 2.35. Rebuild when the base has fixes.
-
-**Done when** CI starts the image with `docker run --read-only --user 12345 --cap-drop ALL --security-opt no-new-privileges` on both architectures, as `serve` and as `node`, and queries work.
+**Done** in `6033340`: `ghcr.io/percona-lab/funcache:main-<commit>`, and the version for releases.
 
 ## 2. Health endpoints
 
-**Seen:** a plain TCP probe on the SQL port can open a connection to the database each time.
-
-**Now:** `/metrics` and `/v1/*` are on the admin address and need the token if that is not local. `funcache node` has no HTTP at all. A probe would need the token in the pod specification, where many can read it.
-
-**Required:** a listener of its own, for both commands, without authentication, and with nothing confidential:
-
-```toml
-[health]
-# Not set by default.
-listen = "0.0.0.0:3381"
-# Serve /metrics here as well, without a token. Off by default: it contains names of users and texts of queries.
-metrics = false
-```
-
-| Path | 200 means | 503 otherwise |
-|---|---|---|
-| `GET /livez` | the runtime still does its work. Never depends on a database, FoundationDB or another node | stuck: should be killed |
-| `GET /readyz` | new connections (or, for a node, requests) should come here | starting, draining, stopping |
-
-The answer is a small JSON with the reasons: `{"ready": false, "reasons": ["draining"]}`.
-
-- **A proxy is ready** when all listeners are bound and reading the rules has been tried once, and it is not draining. **It stays ready when a database or FoundationDB is away.** Otherwise one dead database would take the whole tier of all tenants away, and an outage of FoundationDB, which today no query notices, would become an outage of everything.
-- **A cache node is ready** when it has joined the list; see also [8](#8-cache-nodes-ready-means-refilled).
-- The listener opens first, before anything that can take time, so that `/livez` answers during a slow start.
-- `/metrics` also works for `funcache node`: memory, limit, entries, evictions, connected proxies, results handed over and received, whether FoundationDB answers, whether it is leaving.
-
-**Done when** tests show both endpoints through: start with the database down, start with FoundationDB down, loss of each while running, drain and stop.
+**Done** in `82ffc8b`: `[health]`.
 
 ## 3. Draining connections
 
-**Now:** after SIGTERM, `serve` lets its cache node leave, writes its accounts and ends. Client connections are cut, also in the middle of a transaction. New ones are accepted until the end.
-
-**Seen:** 40 clients with short transactions while three proxies were replaced: 41 transactions broken, 19 connections refused.
-
-**Required:** SIGTERM starts an orderly end, with
-
-```toml
-[shutdown]
-# Keep accepting connections for this long after the signal, while load balancers learn that we are going.
-delay = "0s"
-# Then let sessions finish for at most this long. 0s: cut them, as before.
-drain = "0s"
-```
-
-1. At once: `/readyz` says 503. Everything else goes on for `delay`, including new connections. Load balancers need some seconds to react, and a refused connection is an error for the application.
-   Also at once, give up the roles that one proxy has for all (following the log, leading refreshes, and the like), so that another takes them over without waiting for the lease to end.
-2. After `delay`: stop accepting, and close the listeners.
-3. Close each session at the first moment when it is idle and not in a transaction, as is done already when the primary changes (`Msg::Leave`). Spread this over the first part of `drain`, about a third, so that thousands of clients do not all log in again in the same second.
-4. Sessions in a transaction or a query, with `LOCK TABLES`, an open cursor or `COPY` may finish it, and are then closed. Sessions with other state (temporary tables, `GET_LOCK`, advisory locks, `LISTEN`) are closed last of those that are idle.
-5. Tell the client why, in the way its driver understands:
-   - PostgreSQL: `FATAL` with `57P01` (`admin_shutdown`).
-   - MySQL 8.0.24 or later: the error packet that the server sends before it closes an idle connection, if the client can take it. Otherwise close.
-   - MongoDB: new operations get `ShutdownInProgress` (91) with the label for retries, so that drivers repeat them elsewhere.
-6. After `drain`: cut what is left, and log how many and whose.
-7. A `[node]` in the same process leaves at the same time as 1 to 6, not before.
-8. End when all is done, at the latest after `delay + max(drain, node.leave_time)` and 5 seconds. A second signal ends it at once, as today. The exit code is 0.
-
-Metrics: `funcache_draining` (0 or 1), and `funcache_drained_connections_total{how="idle|finished|cut"}`.
-
-**Done when:** 50 clients with short transactions, which connect again after a *clean* close, run through a proxy that is replaced by another one behind a load balancer, and not one transaction fails in the middle. The same for the three protocols. A transaction that outlasts `drain` is cut and counted.
+**Done** in `82ffc8b`: `[shutdown]`.
 
 ## 4. Start in any order
 
-In Kubernetes all parts start together, and nobody can promise an order. A process that ends because something is missing is started again after pauses that grow to 5 minutes, so it is also missing long after the cause is gone.
-
-**Now:** a proxy starts while the database or FoundationDB is away. But `shared::server::start` returns an error when it cannot read the secret or join the list. So `funcache node` ends, and so does `serve` with a `[node]` section, **Seen**, both, as crash loops, and it contradicts "FunCache is started while FoundationDB is away: it passes everything on" in `docs/deployment.md`.
-
-**Required**
-- A cache node waits and tries again, with a pause of up to 5 s and a log line once per minute, until it can join. It is alive, and not ready.
-- `serve` with `[node]` serves its clients meanwhile.
-- `fdb.cluster_file` does not exist yet: also wait, when `[health]` is on. Otherwise an error as now.
-- Names that do not resolve *yet* (`backend.address`, `mirror.address`) are never a reason to end, and each new attempt resolves them again: pods get new addresses all the time. Also verify this for connections of the monitor, for following changes and for refreshes.
-- End only for what a restart cannot repair: a wrong configuration, a port in use, files that cannot be read. With one clear line that names the setting.
-
-**Done when** each of database, FoundationDB and DNS starts two minutes late, in all combinations, and all works within 10 s after the last, without a restart.
+**Done** in `82ffc8b`. Open: [B1](#bugs).
 
 ## 5. Secrets from files
 
-**Now:** passwords and tokens are values in the TOML file. The operator would have to put the whole configuration into a Secret, and could not show or compare it.
-
-**Required**
-- For every secret, a second setting with `_file`: `password_file` in `[monitor]`, `[monitor.servers.*]`, `[invalidation]`, `[prefetch]`, `[mirror]` and their forms in groups; `token_file` and `read_token_file` in `[admin]`.
-- The same for user names of such accounts: `user_file`. Secrets of database operators contain both, and rotation may change both.
-- One newline at the end is ignored. Both forms of the same setting: an error.
-- A changed file is used for the next connection, without a restart or a signal. Kubernetes replaces mounted files by changing a symbolic link, so compare the content, every 10 s or before use, and do not watch the inode.
-- If a login with the new content fails and the previous one still works, keep using the previous one and report the problem. Secret and database never change at the same moment.
-- During a rotation of admin tokens both are valid: a file may have several lines, each a valid token.
-- Never log secrets, and never show them in the status, `explain`, `capture` or errors.
+**Done** in `82ffc8b`: `user_file`, `password_file`, `token_file`, `read_token_file`.
 
 ## 6. Cluster file of FoundationDB
 
-**Now:** FunCache opens `fdb.cluster_file` directly. The client library rewrites this file when the coordinators change, so the file and its directory must be writable. A mounted ConfigMap or Secret is not.
-
-**Required**
-- `fdb.state_dir = "/var/lib/funcache"` (not set by default): FunCache copies the cluster file there and opens the copy. The copy is replaced when the given file has changed since it was last copied, at the start and while running. Otherwise the copy stays, since the client library may have updated it.
-- **The client library must include the fix for clients that hang if one coordinator's host name no longer resolves** ([apple/foundationdb#14338](https://github.com/apple/foundationdb/pull/14338), in 7.4.9). Builds use 7.4.8. **Seen:** it matters as soon as additional client libraries are loaded, which the next point asks for: then 7.4.8 never connects, and 7.4.11 does. Without them 7.4.8 works. The FoundationDB operator uses host names for coordinators by default, and in Kubernetes a name that stops resolving is normal. On January 1, 2027, 7.4.9 to 7.4.11 are marked as pre-releases, so decide which to use and test it against servers of 7.4.8.
-- Support `FDB_NETWORK_OPTION_EXTERNAL_CLIENT_DIRECTORY` and put the client library of the next FoundationDB version into the image as soon as it is supported there. The FoundationDB operator refuses an upgrade as long as one connected client lacks the new protocol.
-- `funcache status` shows the version of the client library and the server.
-
-**Done when** FunCache runs for an hour with its cluster file on a read-only mount while all coordinators are replaced one after another, and a restart afterwards works.
+**Done** in `82ffc8b` and `cbc0668`: `fdb.state_dir`, client library 8.0.1. Open: [B1](#bugs). Also, when FoundationDB releases the fix for clients with two libraries and a coordinator name that is gone ([#14338](https://github.com/apple/foundationdb/pull/14338)) after 8.0.1, take it: until then, a managed FoundationDB cannot be upgraded safely to the next version while FunCache is connected.
 
 ## 7. Cache nodes: a name apart from the address
 
-**Now:** `node.address` is where proxies connect, and also the name from which the share of the keys is calculated. In Kubernetes a restarted pod has a new IP address. With the IP as address, every restart moves all keys (**Seen:** 10% of the results lost where the DNS name lost none). With the DNS name of the pod, proxies may go on trying the old IP until the DNS cache lets go, often 30 s.
-
-**Required:** `node.name`, by default the same as `address`. It alone is used for the calculation and as the key in the list. The operator sets `name = "cache-0"` and `address` to the IP of the pod.
-
-- The record gets a field that older proxies can ignore, or `wire::VERSION` goes up. Say which in the release notes.
-- If a record with the same name and a newer `joined` appears, proxies use the new address at once, and the old process, should it still live, may not overwrite the record with its heartbeat.
-- Both must be possible from the environment, since all pods share one configuration: accept `${NAME}` in string values of the configuration, **only** for variables that exist (else an error), and with `$${` for a literal `${`. If you prefer not to, `--node-name`, `--node-address` and `--name` on the command line are enough.
-- Statuses and metrics show the name.
+**Done** in `5ee2300`: `node.name`, `--node-name`, `--node-address`.
 
 ## 8. Cache nodes: ready means refilled
 
-**Now:** a restarted node gives its results to the others, and takes them back when it returns. If the next node stops before that is done, results are lost. Kubernetes replaces the next pod as soon as this one is *ready*, so *ready* has to mean that the next may go. **Seen:** with 420 MB in three nodes of 256 MB, 45% of the results were lost; with a pause of 15 s after each node, at most 9%.
-
-**Required**
-- `/readyz` of a node says 200 when it has joined **and** all other nodes have handed over what belongs to it (`settled` in `NodeStats` says something close to this already), or after `node.ready_wait`, 60 s by default. New clusters and single nodes are ready at once.
-- Once ready, it stays ready until it leaves. That another node comes or goes changes nothing.
-- While a node is leaving: metrics for the results left to hand over, and a last log line with how many were handed over and how many were not. Expensive results go first, so that what does not fit into `leave_time` is worth least.
-- If all nodes are leaving at the same time, which is the end of the cluster, they stop at once and wait for nothing.
-
-**Done when** three nodes, each filled to 60%, are replaced one after another with only `/readyz` as the guide, under load, and at least 95% of the shared results that have not expired are still there.
+**Done** in `5ee2300`: `/readyz` with `refilling`, `node.ready_wait`.
 
 ## 9. Reload without a restart
 
