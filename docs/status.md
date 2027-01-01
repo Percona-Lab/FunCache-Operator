@@ -21,7 +21,11 @@ On three machines (4 CPUs and 16 GB each) with k3s 1.37, FunCache `main-cbc06685
 | Network policies | a pod elsewhere reaches the Services, and neither cache nodes nor FoundationDB |
 | Certificates of cert-manager, PodMonitor | made. Nobody scraped the metrics |
 | Pause and back, removal | as described |
-| A Kubernetes node with a FoundationDB member is lost for good | test is running |
+| A Kubernetes node with a FoundationDB member is lost for good, and no other is there | after 5 minutes the operator asks for a replacement, which waits. 5 minutes after an empty machine had joined, all three copies were complete. The tier reported ready in every look, one in 20 seconds |
+| A FoundationDB member fails for good on a healthy machine (`replaceAfter: 1m`) | the new one started on the same machine; done 4½ minutes later |
+| Helm, for one namespace only, in place of the bundle | took over the running tier without touching a pod |
+| The tier deleted and made again | ready after 20 s on the FoundationDB that had stayed, with the rule from before |
+| Proxies with a full cache of 64 MB, 24 clients, results up to 400 KB | 87 of 192 MiB used |
 
 The API, and what the operator does with mistakes, with Secrets that change or are missing, and with names that are taken, is tested on each commit against a real API server.
 
@@ -42,5 +46,4 @@ The API, and what the operator does with mistakes, with Secrets that change or a
 - FoundationDB with five machines (`triple`), its updates, `clusterRef` and `clusterFileFrom`
 - Replicated databases behind a group: failover, `reads`
 - Load balancers, managed Kubernetes of cloud services, ARM, other network plugins
-- Large caches. The memory limits that the operator calculates are estimates. In the test, caches were nearly empty
-- The Helm chart was checked, not installed. What was installed is `bundle.yaml`, which is made from it
+- Large caches, full cache nodes and thousands of connections. The memory limits that the operator calculates for them are estimates

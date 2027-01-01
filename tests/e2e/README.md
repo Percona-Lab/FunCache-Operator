@@ -12,3 +12,6 @@ Scripts as they were run by hand on January 1, 2027, on three machines with k3s:
 | `pause.sh` | pause and back |
 | `cm.sh` | cert-manager, PodMonitor, MongoDB |
 | `lost-machine.sh` | a Kubernetes node with a FoundationDB member is lost for good. Runs elsewhere, with SSH to the nodes |
+| `failed-member.sh` | a FoundationDB member fails on a healthy machine. Runs elsewhere, too |
+| `helm.sh` | the chart in place of the bundle; the tier removed and made again |
+| `fill.sh` | memory with full caches |
