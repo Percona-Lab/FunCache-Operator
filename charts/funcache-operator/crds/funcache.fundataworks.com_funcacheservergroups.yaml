@@ -1,0 +1,477 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: funcacheservergroups.funcache.fundataworks.com
+spec:
+  group: funcache.fundataworks.com
+  names:
+    categories:
+    - funcache
+    kind: FunCacheServerGroup
+    listKind: FunCacheServerGroupList
+    plural: funcacheservergroups
+    shortNames:
+    - fcg
+    singular: funcacheservergroup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.clusterRef.name
+      name: Cluster
+      type: string
+    - jsonPath: .spec.protocol
+      name: Protocol
+      type: string
+    - jsonPath: .status.state
+      name: State
+      type: string
+    - jsonPath: .status.host
+      name: Host
+      type: string
+    - jsonPath: .status.port
+      name: Port
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .status.message
+      name: Message
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: FunCacheServerGroup is a database behind a FunCacheCluster, with
+          a Service of its own.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'FunCacheServerGroupSpec is one database behind the tier:
+              a server, or the members of a replication group.'
+            properties:
+              backend:
+                properties:
+                  hosts:
+                    description: Where the database is, as host:port. Everything that
+                      the proxies can reach. The port can be left out if it is the
+                      usual one.
+                    items:
+                      maxLength: 300
+                      pattern: ^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$
+                      type: string
+                    maxItems: 32
+                    minItems: 1
+                    type: array
+                  hostsFrom:
+                    description: The same from a Secret or ConfigMap in which something
+                      else publishes the address; several with commas between them.
+                    properties:
+                      configMapKeyRef:
+                        description: KeyRef is a key in a Secret or a ConfigMap of
+                          the same namespace.
+                        properties:
+                          key:
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      portKey:
+                        description: If the port has a key of its own.
+                        type: string
+                      secretKeyRef:
+                        description: KeyRef is a key in a Secret or a ConfigMap of
+                          the same namespace.
+                        properties:
+                          key:
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set one of secretKeyRef and configMapKeyRef
+                      rule: has(self.secretKeyRef) != has(self.configMapKeyRef)
+                  tls:
+                    default: {}
+                    properties:
+                      caSecretRef:
+                        description: The certificate authority of the server.
+                        properties:
+                          key:
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      mode:
+                        default: preferred
+                        description: preferred and required encrypt without checking
+                          the certificate of the server; verify checks it.
+                        enum:
+                        - disabled
+                        - preferred
+                        - required
+                        - verify
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: mode verify needs caSecretRef
+                      rule: '!has(self.mode) || self.mode != ''verify'' || has(self.caSecretRef)'
+                type: object
+                x-kubernetes-validations:
+                - message: set one of hosts and hostsFrom
+                  rule: has(self.hosts) != has(self.hostsFrom)
+              clusterRef:
+                description: The FunCacheCluster that this group belongs to, in the
+                  same namespace.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: clusterRef cannot be changed
+                  rule: self == oldSelf
+              configuration:
+                description: |-
+                  More settings of FunCache for this group, in TOML, as they would be below [[group]]. Settings that belong to the operator
+                  are refused.
+                type: string
+              expose:
+                default: {}
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  labels:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  loadBalancerSourceRanges:
+                    items:
+                      type: string
+                    type: array
+                  port:
+                    description: The usual port of the database if empty.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  type:
+                    default: ClusterIP
+                    description: Service Type string describes ingress methods for
+                      a service
+                    enum:
+                    - ClusterIP
+                    - NodePort
+                    - LoadBalancer
+                    type: string
+                type: object
+              invalidation:
+                description: End results when their data changes.
+                properties:
+                  credentialsSecretRef:
+                    description: An account that may read the log of the database,
+                      and so all data. Without it, the account of monitor is used.
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                      passwordKey:
+                        default: password
+                        type: string
+                      usernameKey:
+                        default: username
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  enabled:
+                    default: true
+                    type: boolean
+                type: object
+              limits:
+                description: First values. Those that were changed live count more.
+                properties:
+                  everyUser:
+                    description: For every user on its own.
+                    properties:
+                      databaseQueries:
+                        description: Queries on the database per second.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      databaseRunning:
+                        description: Queries on the database at the same time.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      databaseTimeout:
+                        description: The longest run time of a query on the database.
+                        type: string
+                      localSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      maxConnections:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      sharedSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                  group:
+                    description: For all users of the group together.
+                    properties:
+                      databaseQueries:
+                        description: Queries on the database per second.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      databaseRunning:
+                        description: Queries on the database at the same time.
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      databaseTimeout:
+                        description: The longest run time of a query on the database.
+                        type: string
+                      localSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      maxConnections:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      sharedSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
+                type: object
+              monitor:
+                description: An account that finds out which server is the primary,
+                  and which replicas can be read.
+                properties:
+                  credentialsSecretRef:
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                      passwordKey:
+                        default: password
+                        type: string
+                      usernameKey:
+                        default: username
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - credentialsSecretRef
+                type: object
+              protocol:
+                description: What FunCache has to speak. mysql also stands for MariaDB
+                  and Percona Server.
+                enum:
+                - mysql
+                - postgresql
+                - mongodb
+                type: string
+                x-kubernetes-validations:
+                - message: protocol cannot be changed
+                  rule: self == oldSelf
+              reads:
+                description: A second Service for sessions that read from replicas.
+                properties:
+                  enabled:
+                    default: true
+                    type: boolean
+                  fallback:
+                    default: primary
+                    description: What to do if no replica can be used.
+                    enum:
+                    - primary
+                    - refuse
+                    type: string
+                  maxLag:
+                    default: 10s
+                    description: Replicas that are further behind are left out.
+                    type: string
+                type: object
+            required:
+            - backend
+            - clusterRef
+            - protocol
+            type: object
+            x-kubernetes-validations:
+            - message: 'mongodb needs no monitor: servers tell their role without
+                a login'
+              rule: self.protocol != 'mongodb' || !has(self.monitor)
+            - message: several hosts need monitor, to find out which one is the primary
+              rule: self.protocol == 'mongodb' || has(self.monitor) || !has(self.backend.hosts)
+                || size(self.backend.hosts) < 2
+            - message: reads needs monitor, to find the replicas and how far they
+                are behind
+              rule: self.protocol == 'mongodb' || has(self.monitor) || !has(self.reads)
+                || !self.reads.enabled
+            - message: 'invalidation needs an account that may read the log: set invalidation.credentialsSecretRef
+                or monitor'
+              rule: '!has(self.invalidation) || !self.invalidation.enabled || has(self.invalidation.credentialsSecretRef)
+                || has(self.monitor)'
+          status:
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              host:
+                description: Where applications connect.
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              port:
+                format: int32
+                type: integer
+              primary:
+                description: The server that the proxies use as the primary.
+                type: string
+              proxyPort:
+                description: Ports of the proxies behind the Services.
+                format: int32
+                type: integer
+              proxyReadsPort:
+                format: int32
+                type: integer
+              readsHost:
+                description: Where sessions for replicas connect.
+                type: string
+              state:
+                description: State is the short form for people and for tools that
+                  know other operators.
+                enum:
+                - initializing
+                - ready
+                - updating
+                - paused
+                - stopping
+                - error
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name has to start with a letter, without dots, and with the
+            name of the cluster have at most 56 characters
+          rule: self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$') && size(self.metadata.name)
+            + size(self.spec.clusterRef.name) <= 56
+    served: true
+    storage: true
+    subresources:
+      status: {}

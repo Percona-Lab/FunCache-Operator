@@ -1,0 +1,41 @@
+# One shared cache for all proxies, on three cache nodes, with one set of rules and limits. Needs the FoundationDB operator
+# (deploy/foundationdb-operator.yaml) and three Kubernetes nodes.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheCluster
+metadata:
+  name: cache
+spec:
+  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  proxy: {size: 3, localCache: 512Mi}
+  cacheNodes: {size: 3, memory: 4Gi}
+  foundationdb:
+    managed: {}
+---
+# A replicated MySQL: finds the primary by itself, reads from replicas on a second Service (shop-cache-reads), and ends results
+# when their data changes.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata:
+  name: shop
+spec:
+  clusterRef: {name: cache}
+  protocol: mysql
+  backend:
+    hosts: ["db1.example.com:3306", "db2.example.com:3306"]
+  monitor: {credentialsSecretRef: {name: shop-monitor}}
+  invalidation: {credentialsSecretRef: {name: shop-log}}
+  reads: {maxLag: 10s}
+  limits:
+    everyUser: {maxConnections: 100}
+---
+# Another tenant of the same tier.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata:
+  name: reports
+spec:
+  clusterRef: {name: cache}
+  protocol: postgresql
+  backend:
+    hosts: ["pg.example.com:5432"]
+    tls: {mode: verify, caSecretRef: {name: reports-ca, key: ca.crt}}

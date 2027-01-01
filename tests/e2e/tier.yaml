@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Secret
+metadata: {name: mysql-root}
+stringData: {username: root, password: test}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: pg-root}
+stringData: {username: postgres, password: test}
+---
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheCluster
+metadata: {name: cache}
+spec:
+  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  proxy: {size: 3, localCache: 64Mi, maxConnections: 500, drain: {delay: 10s, timeout: 30s}}
+  cacheNodes: {size: 3, memory: 256Mi}
+  foundationdb: {managed: {}}
+  configuration: |
+    [shared]
+    share = "always"
+---
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata: {name: orders}
+spec:
+  clusterRef: {name: cache}
+  protocol: mysql
+  backend: {hosts: [mysql.db.svc]}
+  monitor: {credentialsSecretRef: {name: mysql-root}}
+  invalidation: {}
+---
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata: {name: reports}
+spec:
+  clusterRef: {name: cache}
+  protocol: postgresql
+  backend: {hosts: ["pg.db.svc:5432"]}
+  monitor: {credentialsSecretRef: {name: pg-root}}

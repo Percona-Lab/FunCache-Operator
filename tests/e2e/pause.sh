@@ -1,0 +1,3 @@
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+kubectl -n shop patch fcc cache --type merge -p '{"spec":{"pause":true}}'; for i in $(seq 50); do [ "$(kubectl -n shop get fcc cache -o jsonpath='{.status.state}')" = paused ] && break; sleep 1; done; kubectl -n shop get fcc -o wide; kubectl -n shop get pods | grep -v fdb
+kubectl -n shop patch fcc cache --type merge -p '{"spec":{"pause":false,"cacheNodes":{"size":3},"proxy":{"size":3}}}'; sleep 5; for i in $(seq 50); do [ "$(kubectl -n shop get fcc cache -o jsonpath='{.status.state}')" = ready ] && break; sleep 1; done; kubectl -n shop get fcc -o wide

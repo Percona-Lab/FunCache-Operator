@@ -1,0 +1,4 @@
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata: {name: blog}
+spec: {clusterRef: {name: cache}, protocol: mysql, backend: {hosts: [mysql.db.svc]}, limits: {everyUser: {maxConnections: 7}}}

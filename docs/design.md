@@ -1,6 +1,6 @@
 # Design of the FunCache operator
 
-**Status: proposal, January 1, 2027.** Nothing is built yet; the risky parts [have been tried](phase0-results.md). Decisions that are still open are [at the end](#open-decisions).
+**Version 0.1 is built, January 1, 2027**: [what works and was tested](status.md). This document also describes what comes later; the [plan](#plan) says when.
 
 An operator that runs [FunCache](https://github.com/Percona-Lab/FunCache) on Kubernetes through its whole life: install, configure, connect to databases, secure, watch, scale, update, pause, and remove. Apache 2.0.
 
@@ -12,7 +12,7 @@ What FunCache itself has to learn for this is in [funcache-requirements.md](func
 - **Proxies** are a Deployment, or a DaemonSet for a cache on every Kubernetes node. **Cache nodes** are a StatefulSet.
 - **A cache tier of its own, for databases from anywhere:** run by any operator, on virtual machines, in a cloud service, in another cluster. The operator deploys FunCache and never a database. An address is enough to connect one; for databases of well-known operators and cloud services it can look up address and certificates itself.
 - **Every server group gets a Service of its own** on the usual port of its database, so an application changes only the host name.
-- **FoundationDB** is run by its own operator, or you bring a cluster. We do not write another FoundationDB operator. One proxy alone needs none.
+- **FoundationDB** is run by its own operator, or you bring a cluster. We do not write another FoundationDB operator. **Only a coordinated tier needs it:** several standalone proxies work side by side without.
 - **The operator is not needed while nothing changes.** If it is down, pods still drain, hand over, restart and follow failovers: that is in FunCache and plain Kubernetes.
 - It is a project of its own, not a Percona product. Where Percona operators have good conventions, it follows them, so that it is familiar to their users, and it has the status fields that OpenEverest needs. OpenEverest gets a provider of its own later.
 
@@ -49,8 +49,8 @@ Read in source on January 1, 2027; nothing was run.
 
 | Topology | When | How |
 |---|---|---|
-| **Standalone** | development, one small application | `proxy.size: 1`, no cache nodes, no FoundationDB |
-| **Tier** | the default | Deployment of proxies, cache nodes, FoundationDB |
+| **Standalone** | a cache without anything else to run | any number of proxies, each with its own cache, rules and limits. No cache nodes, no FoundationDB |
+| **Coordinated tier** | one shared cache, one set of rules and limits | Deployment of proxies, cache nodes, FoundationDB |
 | **Local cache and tier** | answers in tens of microseconds | `proxy.mode: PerNode`: a proxy on each Kubernetes node, behind the same Services |
 
 **Why a DaemonSet and not a sidecar.** A Service can prefer the proxy on the same node. That gives almost all of the gain of a local cache: FunCache measured 0.07 ms with a socket and 0.09 ms with TCP on one machine, and we measured 0.09 ms through such a Service, against 0.45 ms to another machine. It needs no injection into application pods, no `hostPath` (which even the *baseline* security profile forbids), and one cache serves all pods of the node.
@@ -71,19 +71,17 @@ metadata:
   name: cache
 spec:
   crVersion: 0.1.0              # filled in by the operator if empty
-  image: ghcr.io/fundataworks/funcache:27.1.2
+  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
   pause: false
-  updateStrategy: RollingUpdate # or OnDelete
-  unsafeFlags: {}               # proxySize, cacheNodeSize, foundationdbSize
 
   proxy:
     size: 3
-    mode: Deployment            # or PerNode
+    mode: Deployment            # or PerNode: 0.2
     localCache: 512Mi
     maxConnections: 5000
     resources: {requests: {cpu: "1", memory: 1Gi}, limits: {memory: 1Gi}}
     drain: {delay: 10s, timeout: 60s}
-    autoscaling: {enabled: false, minSize: 3, maxSize: 10, targetCPU: 70}
+    autoscaling: {enabled: false, minSize: 3, maxSize: 10, targetCPU: 70}    # 0.2
 
   cacheNodes:
     size: 3
@@ -91,15 +89,15 @@ spec:
     leaveTime: 30s              # calculated from memory if empty
 
   foundationdb:                 # exactly one of these, or the section is left out
-    managed: {size: 3, redundancy: double, storage: {size: 10Gi}, deletionPolicy: Retain}
+    managed: {redundancy: double, storage: {size: 10Gi}, deletionPolicy: Retain}
     # clusterRef: {name: fdb}                       a FoundationDBCluster that exists already
     # clusterFileFrom: {secretKeyRef: {name: fdb, key: fdb.cluster}}
 
   tls:
-    mode: Auto                  # cert-manager if it is there, else our own authority; or Secret, Off
+    mode: Auto                  # cert-manager if issuerRef is set, else our own authority; or Secret, Off
     issuerRef: {}
   admin: {mcp: read}            # full, read or off
-  monitoring: {podMonitor: Auto, queryMetrics: true}
+  monitoring: {podMonitor: Auto}
   networkPolicy: {enabled: true}
 
   configuration: |              # anything else, in FunCache's own TOML
@@ -107,7 +105,7 @@ spec:
     compress = "auto"
 ```
 
-`proxy` and `cacheNodes` both take the usual settings of Percona operators: `image`, `resources`, `affinity` with `antiAffinityTopologyKey`, `tolerations`, `nodeSelector`, `topologySpreadConstraints`, `priorityClassName`, `labels`, `annotations`, `podDisruptionBudget`, `gracePeriod`, `serviceAccountName`, `sidecars`, and `podTemplatePatch` for all that we forgot.
+`proxy` and `cacheNodes` both take the usual settings of Percona operators: `image`, `resources`, `affinity` with `antiAffinityTopologyKey`, `tolerations`, `nodeSelector`, `topologySpreadConstraints`, `priorityClassName`, `labels`, `annotations`, `serviceAccountName`, and `podTemplatePatch` for everything else, such as sidecars.
 
 `configuration` is merged below what the operator sets. A setting that belongs to the operator, such as `listen`, is refused with its name.
 
@@ -181,7 +179,7 @@ The comparison is by content and not only by name, after each change and every 5
 
 ### FoundationDB
 
-It holds rules, limits, usage and the list of cache nodes: little data, but all proxies need it. It is required for more than one proxy, for `PerNode`, and for cache nodes.
+It holds rules, limits, usage and the list of cache nodes: little data, but all proxies need it. It is required for cache nodes, and for proxies that should act as one. Without it, each proxy is on its own, and `status.mode` says `Standalone`.
 
 - **External or existing:** a reference, and we only read it.
 - **Managed:** the operator creates a small `FoundationDBCluster` if that CRD is installed. If it is not, the condition `FoundationDBReady=False` with the reason `FoundationDBOperatorMissing` shows the command for installing it. We look for the CRD at run time and use untyped objects, so our operator has no dependency on it.
@@ -195,7 +193,7 @@ It holds rules, limits, usage and the list of cache nodes: little data, but all 
 - Several `FunCacheCluster`s can use one FoundationDB, each with a prefix made from namespace and name.
 - **Deleting** a `FoundationDBCluster` deletes its data. So with `Retain`, the default, it stays when the `FunCacheCluster` goes, and the operator says so in an event.
 
-Without FoundationDB, rules set live are lost with the pod, since a standalone proxy has no volume. The status says so. Those in `FunCacheRules` come back.
+Without FoundationDB, a rule that is set live holds in one proxy only, and is lost with its pod. Limits count for each proxy. What is in the resources, and comments in queries, hold everywhere. From 0.2 on, so do `FunCacheRules`.
 
 ### Changing the configuration
 
@@ -221,13 +219,13 @@ All of it happens in the pod, so draining a Kubernetes node or an eviction is as
 
 - Proxies: `proxy.size`, `kubectl scale`, or autoscaling by processor time. Long-lived connections stay where they are, so a new proxy fills slowly (FC 19).
 - Cache nodes: `cacheNodes.size`; results move to where they belong. A new `memory` replaces one after another. They are not scaled automatically: memory pays off over hours, not minutes.
-- More than one proxy without FoundationDB is refused by the API server (CEL), as is less than 2 cache nodes without `unsafeFlags`.
+- Cache nodes without FoundationDB are refused by the API server (CEL). Any number of proxies is allowed.
 
 ### Updates
 
 1. **The operator** is updated first. Changes that would restart pods depend on `crVersion`, so nothing restarts until you raise it.
-2. **FunCache** is updated by changing `image`: cache nodes first, then proxies, each step only if the one before is healthy. If two pods in a row do not become ready, it stops with `UpgradeStalled` and the old ones go on.
-3. Two releases that follow each other work together (FC 14). The operator refuses jumps and downgrades that the release does not allow, unless `unsafeFlags` says otherwise.
+2. **FunCache** is updated by changing `image`: cache nodes first, then proxies, each step only if the one before is healthy. If a pod does not become ready, it stops with `Stalled` and the old ones go on.
+3. Two releases that follow each other work together (FC 14). Once FunCache says which jumps it allows (FC 14), the operator refuses the others.
 
 There is no automatic choice of versions, and no version service.
 
@@ -323,9 +321,12 @@ Known limits there: its user interface has no way to choose another instance, an
 
 FunCache is experimental, and so is this. `v1alpha1` may change without conversion until 0.3.
 
-## Open decisions
+## Decisions
 
-| | Question | Proposal | Otherwise |
-|---|---|---|---|
-| 1 | FoundationDB operator as a prerequisite for the tier | yes, installed by one documented command | FunCache gets another store for rules and the list of nodes, such as Kubernetes itself or etcd. More work there, one large dependency fewer |
-| 2 | A group and its cluster in one namespace at first | yes | namespaces of tenants from the start: RBAC and Secrets need more thought |
+| | Decided |
+|---|---|
+| Separate tier | the operator deploys FunCache and never a database; references to other operators are optional |
+| Three machines | enough for a managed FoundationDB |
+| FoundationDB | required for the coordinated tier only. Standalone proxies, also several, work without |
+| A group and its cluster | in one namespace at first; others come with 0.3 |
+| Names | API group `funcache.fundataworks.com`. The repository and the images stay in Percona-Lab until FunCache itself moves |

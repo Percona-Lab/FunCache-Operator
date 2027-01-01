@@ -1,0 +1,21 @@
+# Three proxies side by side, each with its own cache, rules and limits. Needs nothing but the operator.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheCluster
+metadata:
+  name: cache
+spec:
+  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  proxy:
+    size: 3
+    localCache: 512Mi
+---
+# A database anywhere. Applications connect to shop-cache:3306 with their usual user and password.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheServerGroup
+metadata:
+  name: shop
+spec:
+  clusterRef: {name: cache}
+  protocol: mysql
+  backend:
+    hosts: ["db.example.com:3306"]

@@ -3,6 +3,13 @@
 A specification for the developers of [FunCache](https://github.com/Percona-Lab/FunCache), written for the operator described in [design.md](design.md).
 It is based on FunCache commit `0caf1a6` (27.1.2-dev, January 1, 2027). Statements about present behaviour come from reading that source. Items marked **Seen** were then confirmed with the release 27.1.1 on a Kubernetes cluster: [results](phase0-results.md). Where another statement turns out to be wrong, the *required* behaviour still counts.
 
+**Update, January 1, 2027, 20:00: the six P0 items are in `main`** (`cbc0668`) and work with the operator: image, health, draining, start in any order, secrets from files, cluster file. Two things were found while using them:
+
+- **An empty cluster file ends the process** ("fdb.cluster is empty"), while a missing one is waited for. The FoundationDB operator creates its ConfigMap with an empty value first. Please wait for that, too, when `[health]` is on. The operator works around it: it starts no pods until the file has content.
+- **After draining, the client sees error 2013 and not 4031** (PyMySQL 1.1, MySQL 8.4, 40 clients): the next statement fails with "Lost connection to MySQL server during query". No transaction was broken. Check whether the packet with 4031 gets lost if the socket is closed right after it, or whether this is only how PyMySQL reports it.
+
+Next in importance for the operator: [9](#9-reload-without-a-restart) (each new tenant replaces all proxies now), [15](#15-export-import-and-removal) (a new tenant with an old name gets old rules), [8](#8-cache-nodes-ready-means-refilled), [10](#10-status-for-programs).
+
 ## How to use this
 
 - Each item says what is needed and how to know that it is done. Names of settings, paths and fields are proposals: if another name fits FunCache better, use it and tell us.
