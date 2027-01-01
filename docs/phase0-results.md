@@ -35,4 +35,17 @@ Every node said that it had handed over all it had. The losses come from stoppin
 
 To replace a member, the operator starts a fourth pod first. It only *prefers* a machine without a member. Here the new pod came to a machine that had one, and the operator got no further: `Could only select 2 processes, but 3 are required`. The database stayed available. When we made it start another pod on the free machine, by closing the other two to new pods, the coordinators changed 2 minutes later: it waits that long after each change, for safety.
 
-With a fourth machine there is always a free one. So: **recommend four Kubernetes nodes for a managed FoundationDB**, require anti-affinity in what we create, and report this state as a condition of our own instead of waiting silently.
+### Solved: three machines are enough
+
+The second test, the same day, with a spread rule in the pods of FoundationDB ([fdb3.yaml](../tests/phase0/fdb3.yaml)): at most one member for each machine, always counting three machines (`minDomains: 3`), and **members that are leaving do not count**. They get the label `funcache.fundataworks.com/leaving` before their removal is asked for. So the new member fits only on the machine that is about to be free.
+
+| | What happened | Time |
+|---|---|---|
+| A member is replaced as planned | The new one started on the same machine as the old one, took over as coordinator, and the old one was removed | 5 minutes, nearly all of it safety pauses of the FoundationDB operator |
+| A machine is lost for good | The replacement **waited** and did not go to one of the two others. 40 s after an empty machine had joined, the new member ran there | all done 5 minutes after the machine had joined |
+
+At the end `fdbcli` said: three coordinators on three machines, healthy, goes on without one. The operator reported the database as available all the time; we did not measure this with a client in these two runs.
+
+**What does not work:** required anti-affinity in place of the spread rule. Kubernetes applies it in both directions, so the rule of the *leaving* member keeps the new one away, label or not.
+
+With two of three machines left, FoundationDB goes on, but cannot lose another one. The third has to come back or be replaced, as with any system of three.

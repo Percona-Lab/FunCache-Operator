@@ -187,7 +187,11 @@ It holds rules, limits, usage and the list of cache nodes: little data, but all 
 - **Managed:** the operator creates a small `FoundationDBCluster` if that CRD is installed. If it is not, the condition `FoundationDBReady=False` with the reason `FoundationDBOperatorMissing` shows the command for installing it. We look for the CRD at run time and use untyped objects, so our operator has no dependency on it.
 - **Why not our own StatefulSet?** It is easy to start and hard to keep: changing coordinators, excluding members before removal, and updates in which all processes must restart together. That operator has tens of thousands of lines because of this.
 - **Size:** three pods with `double`, each both storage and log. The default of that operator would be 14 pods with 8 GB each. Three worked [in our test](phase0-results.md).
-- **Four Kubernetes nodes** are recommended for it: to replace a member, its operator starts a new one first and needs a machine for it. With three it can get stuck until somebody helps. We require anti-affinity and report this as `FoundationDBReady=False` with the reason `NoMachineForReplacement`.
+- **Three Kubernetes nodes are enough** ([tested](phase0-results.md#solved-three-machines-are-enough)). The FoundationDB operator starts a new member before it removes the old one, and without help the new one can come to the wrong machine and get stuck. So:
+  - a spread rule allows one member for each machine, does not count those that are leaving, and makes a replacement for a lost machine wait for a new one;
+  - ordinary changes restart members where they are (`podUpdateStrategy: Delete`), and need no additional place;
+  - replacements are started by our operator and not by the automatic ones of the FoundationDB operator, since the label has to come first. It replaces a member if its machine is gone from the Kubernetes cluster, or if it has failed for 2 hours;
+  - while a replacement waits for a machine, `FoundationDBReady` stays true with the reason `Degraded`.
 - Several `FunCacheCluster`s can use one FoundationDB, each with a prefix made from namespace and name.
 - **Deleting** a `FoundationDBCluster` deletes its data. So with `Retain`, the default, it stays when the `FunCacheCluster` goes, and the operator says so in an event.
 
