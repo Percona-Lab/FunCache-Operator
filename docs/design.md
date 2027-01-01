@@ -1,6 +1,6 @@
 # Design of the FunCache operator
 
-**Status: proposal for review, January 1, 2027.** Nothing is built yet. Decisions that are still open are [at the end](#open-decisions).
+**Status: proposal, January 1, 2027.** Nothing is built yet. Decisions that are still open are [at the end](#open-decisions).
 
 An operator that runs [FunCache](https://github.com/Percona-Lab/FunCache) on Kubernetes through its whole life: install, configure, connect to databases, secure, watch, scale, update, pause, and remove. Apache 2.0.
 
@@ -10,11 +10,11 @@ What FunCache itself has to learn for this is in [funcache-requirements.md](func
 
 - **Three resources:** `FunCacheCluster` (the tier: proxies, cache nodes, FoundationDB), `FunCacheServerGroup` (one database or tenant behind it), `FunCacheRules` (caching rules and limits from Git).
 - **Proxies** are a Deployment, or a DaemonSet for a cache on every Kubernetes node. **Cache nodes** are a StatefulSet.
-- **A cache tier of its own, for databases from anywhere:** run by any operator, on virtual machines, in a cloud service, in another cluster. The operator needs an address and, for some features, an account. It never looks at how a database is run, and has no code for particular database operators.
+- **A cache tier of its own, for databases from anywhere:** run by any operator, on virtual machines, in a cloud service, in another cluster. The operator deploys FunCache and never a database. An address is enough to connect one; for databases of well-known operators and cloud services it can look up address and certificates itself.
 - **Every server group gets a Service of its own** on the usual port of its database, so an application changes only the host name.
 - **FoundationDB** is run by its own operator, or you bring a cluster. We do not write another FoundationDB operator. One proxy alone needs none.
 - **The operator is not needed while nothing changes.** If it is down, pods still drain, hand over, restart and follow failovers: that is in FunCache and plain Kubernetes.
-- It looks and behaves like a Percona operator, with status fields that OpenEverest needs. OpenEverest gets a provider of its own later.
+- It is a project of its own, not a Percona product. Where Percona operators have good conventions, it follows them, so that it is familiar to their users, and it has the status fields that OpenEverest needs. OpenEverest gets a provider of its own later.
 
 ## What we learned from others
 
@@ -60,12 +60,12 @@ Proxy and cache node in one process, as FunCache also allows, is not offered: Ku
 
 ## Resources
 
-Group `funcache.percona.com`, version `v1alpha1`. All are namespaced.
+Group `funcache.fundataworks.com`, version `v1alpha1`. All are namespaced.
 
 ### FunCacheCluster (`fcc`)
 
 ```yaml
-apiVersion: funcache.percona.com/v1alpha1
+apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata:
   name: cache
@@ -114,7 +114,7 @@ spec:
 ### FunCacheServerGroup (`fcg`)
 
 ```yaml
-apiVersion: funcache.percona.com/v1alpha1
+apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheServerGroup
 metadata:
   name: shop
@@ -125,6 +125,7 @@ spec:
   backend:
     hosts: ["db1.example.com:3306", "db2.example.com:3306"]    # anything that the proxies can reach
     # hostsFrom: {secretKeyRef: {name: shop-db, key: host}}    or a ConfigMap: where others publish the address
+    # clusterRef: {apiGroup: postgresql.cnpg.io, kind: Cluster, name: shop}    a database of an operator we know
     tls: {mode: verify, caSecretRef: {name: shop-db-ca, key: ca.crt}}
 
   monitor:      {credentialsSecretRef: {name: shop-funcache-monitor}}     # names of the keys can be set
@@ -145,7 +146,7 @@ spec:
 ### FunCacheRules (`fcr`)
 
 ```yaml
-apiVersion: funcache.percona.com/v1alpha1
+apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheRules
 metadata:
   name: shop-rules
@@ -229,7 +230,7 @@ There is no automatic choice of versions, and no version service.
 
 `pause: true` scales proxies and cache nodes to zero. Applications lose this way to the database, so `Available` becomes false; FoundationDB and everything declared stay.
 
-Removal: proxies drain, cache nodes end at once. Finalizers, all optional as in other Percona operators: `funcache.percona.com/delete-ssl`, `funcache.percona.com/purge-data` (rules and usage in a FoundationDB that stays). Removing a server group closes its Service, drains its sessions and purges its data, so that a later group of the same name starts clean. A finalizer that cannot finish because FoundationDB is gone gives up after 5 minutes with an event.
+Removal: proxies drain, cache nodes end at once. Finalizers, all optional as in other Percona operators: `funcache.fundataworks.com/delete-ssl`, `funcache.fundataworks.com/purge-data` (rules and usage in a FoundationDB that stays). Removing a server group closes its Service, drains its sessions and purges its data, so that a later group of the same name starts clean. A finalizer that cannot finish because FoundationDB is gone gives up after 5 minutes with an event.
 
 ### Security
 
@@ -271,18 +272,25 @@ The tier and the databases have separate lives: either can be created, updated, 
 | Monitoring account | to follow a failover and to read from replicas | not needed if one address always leads to the primary |
 | Account for reading the log | for results that end when their data changes | otherwise they end with their TTL |
 
-- **The accounts are created by whoever runs the database.** The operator never changes a database, and never asks another operator to.
+- **The accounts are created by whoever runs the database**, unless a reference (below) is told to do it.
 - **A change of an address or a Secret is followed**, whoever made it. So moving a database from a virtual machine to an operator is a change of one field, and the applications notice nothing but a new connection.
 - **Names with several addresses**, such as a headless Service, count as a list of servers (FC 20). This finds new members with every operator and with plain DNS, without code for any of them.
 - **Outside the Kubernetes cluster:** the database has to allow the addresses from which pods connect, usually those of the Kubernetes nodes or a NAT gateway. Our network policies leave outgoing connections to databases open.
 
-**Recipes instead of code.** The documentation has a page for each common case, with the address, the Secret and the statements for the accounts: Percona, CloudNativePG, MariaDB and other operators, RDS, Cloud SQL and the like, and a server on a virtual machine. A recipe can be added by anybody and breaks nothing. For Percona's operators, for example, the existing `monitor` accounts may not read the log, so the recipe adds a user with `spec.users`; and for XtraDB Cluster it uses the address of HAProxy until all proxies agree on one writer (FC 13).
+**References to other operators and cloud services** are a convenience on top, as is usual for operators. With `backend.clusterRef` the operator reads the resource of the database and takes from it the address, the certificate authority and, where there is one, a suitable account.
+
+- **Always optional.** All that a reference finds can be written by hand, with the same result. No CRD of another operator has to be installed.
+- **Only for connecting.** The operator never creates, sizes, updates or deletes a database. If the database goes, the group says `BackendReachable=False` and waits.
+- **Small and separate:** each kind is one file with one function, from the resource to an address and Secrets, that reads untyped objects. So no release of ours depends on one of theirs. Good candidates: CloudNativePG, the Percona operators, mariadb-operator; for cloud services, the resources of AWS Controllers for Kubernetes, Config Connector and Crossplane, which publish address and password in a Secret, so `hostsFrom` often is enough.
+- **Accounts:** if an operator has a way to declare users that two can write to safely, `createUsers: true` may use it. Off by default, since the account for the log can read all data.
+
+**Recipes** in the documentation cover the rest, and the same ground by hand: address, Secret and statements for the accounts, for each common operator, cloud service, and a server on a virtual machine.
 
 ### OpenEverest
 
 Version 2.0 (December 31, 2026) has `Provider` and `Instance`. There are two ways to fit in:
 
-1. **A provider of its own, `provider-funcache`**, whose instance refers to a database instance, or to an address outside OpenEverest. One provider for all databases, and independent releases. What knows about OpenEverest's databases is in the provider; the operator only gets an address and Secrets. `provider-ducklake` refers to other instances in this way already. **This is the plan.**
+1. **A provider of its own, `provider-funcache`**, whose instance refers to a database instance, or to an address outside OpenEverest. One provider for all databases, and independent releases. What knows about OpenEverest's databases is in the provider; the operator gets an address and Secrets. `provider-ducklake` refers to other instances in this way already. **This is the plan.**
 2. **A kind of `proxy` in the provider of each database.** Nicest in the user interface, but it ties the tier to one database, and each provider has to change. Possible later with the same operator.
 
 What it asks for is in this design from the start: `observedGeneration`, `Available` apart from `Ready`, labels that reach the pods and are never in selectors, pause, host and port in the status, explicit images, nothing written back into `spec` except `crVersion`, a Helm chart that works as a subchart, and the Go types as a small module of their own.
@@ -303,7 +311,7 @@ Known limits there: its user interface has no way to choose another instance, an
 |---|---|---|
 | **0. Try the risky parts** | three-pod FoundationDB with its operator; FunCache against it with host names as coordinators; handover of cache nodes in a StatefulSet; a Service that prefers the same node | 1 |
 | **1. Version 0.1** | `FunCacheCluster`, `FunCacheServerGroup` with databases from anywhere; standalone and tier; all protocols that FunCache has; TLS, policies, draining, scaling, updates, pause, removal; bundle and Helm chart | P0 |
-| **2. Version 0.2** | `FunCacheRules`, changes without restart, `PerNode`, autoscaling, recipes for common databases | 7 to 16, names with several addresses |
+| **2. Version 0.2** | `FunCacheRules`, changes without restart, `PerNode`, autoscaling, first `clusterRef` kinds and recipes for common databases | 7 to 16, names with several addresses |
 | **3. Version 0.3** | groups in other namespaces, PMM | – |
 | **4. OpenEverest** | `provider-funcache` | – |
 | Only if asked for | injected sidecars, OLM, rules through a user interface | |
@@ -314,7 +322,6 @@ FunCache is experimental, and so is this. `v1alpha1` may change without conversi
 
 | | Question | Proposal | Otherwise |
 |---|---|---|---|
-| 1 | API group | `funcache.percona.com`, like `ps.percona.com`. Hard to change later | a neutral one, such as `funcache.io` |
-| 2 | FoundationDB operator as a prerequisite for the tier | yes, installed by one documented command | FunCache gets another store for rules and the list of nodes, such as Kubernetes itself or etcd. More work there, one large dependency fewer |
-| 3 | Where images are | `ghcr.io/percona-lab` | `docker.io/perconalab`, as for Percona's other test images |
-| 4 | A group and its cluster in one namespace at first | yes | namespaces of tenants from the start: RBAC and Secrets need more thought |
+| 1 | FoundationDB operator as a prerequisite for the tier | yes, installed by one documented command | FunCache gets another store for rules and the list of nodes, such as Kubernetes itself or etcd. More work there, one large dependency fewer |
+| 2 | Where images are | `ghcr.io/percona-lab` | another organization, as this is not a Percona product |
+| 3 | A group and its cluster in one namespace at first | yes | namespaces of tenants from the start: RBAC and Secrets need more thought |
