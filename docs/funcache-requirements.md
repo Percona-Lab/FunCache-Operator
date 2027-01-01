@@ -31,7 +31,7 @@ It is based on FunCache commit `0caf1a6` (27.1.2-dev, January 1, 2027). Statemen
 | [17](#17-logs-as-json) | Logs as JSON | P1 | |
 | [18](#18-tls-for-the-admin-interface-and-foundationdb) | TLS for the admin interface and FoundationDB | P2 | |
 | [19](#19-maximum-age-of-connections) | Maximum age of connections | P2 | new proxies stay idle after scaling out |
-| [20](#20-smaller-items) | Smaller items | P2 | |
+| [20](#20-smaller-items) | Smaller items; the first, names with several addresses, is P1 | P2 | |
 
 P0 is needed for the first usable version of the operator, P1 before anybody should call it beta. A good order: 1, 2, 4, 5, 6 (small), 3, then P1 as listed.
 
@@ -325,7 +325,7 @@ An update replaces one pod after another, so for some minutes two versions work 
 
 ## 20. Smaller items
 
-- **`backend.address` with a name that has several addresses**, such as a headless Service: treat them as a list, and look again every `monitor.interval` or so. Then new database pods are found although the configuration did not change.
+- **`backend.address` with a name that has several addresses (P1)**, such as a headless Service: treat them as a list, and look again every few seconds. The operator does not know how a database is run, by which operator or on which machines. This finds new members everywhere, without a change of the configuration. Certificates are still checked against the name that was configured.
 - **Metrics for autoscaling:** one gauge from 0 to 1 that says how busy a proxy is, `funcache_load`, from processor time against the limit of the container and connections against `max_connections`.
 - **Time of certificates:** `funcache_certificate_expires_seconds{file}`.
 - **Warm start:** a new proxy may fetch its most used results from the cache nodes before it is ready, for at most a few seconds. Worth it only if measurements say so.
