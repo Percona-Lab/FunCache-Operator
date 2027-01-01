@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: db}
+spec:
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 999, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: mysql
+        image: docker.io/library/mysql:8.4
+        args: [--max-connections=1000, --host-cache-size=200, --disable-skip-name-resolve]
+        env: [{name: MYSQL_ROOT_PASSWORD, value: test}, {name: MYSQL_DATABASE, value: shop}, {name: MYSQL_ROOT_HOST, value: "%"}]
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        readinessProbe: {tcpSocket: {port: 3306}, periodSeconds: 2}

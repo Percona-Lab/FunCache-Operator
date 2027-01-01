@@ -1,6 +1,6 @@
 # Design of the FunCache operator
 
-**Status: proposal, January 1, 2027.** Nothing is built yet. Decisions that are still open are [at the end](#open-decisions).
+**Status: proposal, January 1, 2027.** Nothing is built yet; the risky parts [have been tried](phase0-results.md). Decisions that are still open are [at the end](#open-decisions).
 
 An operator that runs [FunCache](https://github.com/Percona-Lab/FunCache) on Kubernetes through its whole life: install, configure, connect to databases, secure, watch, scale, update, pause, and remove. Apache 2.0.
 
@@ -53,7 +53,7 @@ Read in source on January 1, 2027; nothing was run.
 | **Tier** | the default | Deployment of proxies, cache nodes, FoundationDB |
 | **Local cache and tier** | answers in tens of microseconds | `proxy.mode: PerNode`: a proxy on each Kubernetes node, behind the same Services |
 
-**Why a DaemonSet and not a sidecar.** A Service can prefer the proxy on the same node. That gives almost all of the gain of a local cache: FunCache measured 0.07 ms with a socket and 0.09 ms with TCP on one machine. It needs no injection into application pods, no `hostPath` (which even the *baseline* security profile forbids), and one cache serves all pods of the node.
+**Why a DaemonSet and not a sidecar.** A Service can prefer the proxy on the same node. That gives almost all of the gain of a local cache: FunCache measured 0.07 ms with a socket and 0.09 ms with TCP on one machine, and we measured 0.09 ms through such a Service, against 0.45 ms to another machine. It needs no injection into application pods, no `hostPath` (which even the *baseline* security profile forbids), and one cache serves all pods of the node.
 There is a second reason: a sidecar would need access to FoundationDB and the cache nodes from application pods, and **who can read FoundationDB can read all shared results of all tenants**. A sidecar makes sense for a single trusted application; we document how to write one by hand, and automate it only if people ask.
 
 Proxy and cache node in one process, as FunCache also allows, is not offered: Kubernetes places separate pods well enough, and they can grow separately.
@@ -186,7 +186,8 @@ It holds rules, limits, usage and the list of cache nodes: little data, but all 
 - **External or existing:** a reference, and we only read it.
 - **Managed:** the operator creates a small `FoundationDBCluster` if that CRD is installed. If it is not, the condition `FoundationDBReady=False` with the reason `FoundationDBOperatorMissing` shows the command for installing it. We look for the CRD at run time and use untyped objects, so our operator has no dependency on it.
 - **Why not our own StatefulSet?** It is easy to start and hard to keep: changing coordinators, excluding members before removal, and updates in which all processes must restart together. That operator has tens of thousands of lines because of this.
-- **Size:** three pods with `double`, each both storage and log. The default of that operator would be 14 pods with 8 GB each. *That three are enough follows from reading the source; it is the [first thing to test](#plan).*
+- **Size:** three pods with `double`, each both storage and log. The default of that operator would be 14 pods with 8 GB each. Three worked [in our test](phase0-results.md).
+- **Four Kubernetes nodes** are recommended for it: to replace a member, its operator starts a new one first and needs a machine for it. With three it can get stuck until somebody helps. We require anti-affinity and report this as `FoundationDBReady=False` with the reason `NoMachineForReplacement`.
 - Several `FunCacheCluster`s can use one FoundationDB, each with a prefix made from namespace and name.
 - **Deleting** a `FoundationDBCluster` deletes its data. So with `Retain`, the default, it stays when the `FunCacheCluster` goes, and the operator says so in an event.
 
@@ -309,7 +310,7 @@ Known limits there: its user interface has no way to choose another instance, an
 
 | | What | Needs from FunCache |
 |---|---|---|
-| **0. Try the risky parts** | three-pod FoundationDB with its operator; FunCache against it with host names as coordinators; handover of cache nodes in a StatefulSet; a Service that prefers the same node | 1 |
+| **0. Try the risky parts** ([done](phase0-results.md)) | three-pod FoundationDB with its operator; FunCache against it with host names as coordinators; handover of cache nodes in a StatefulSet; a Service that prefers the same node | 1 |
 | **1. Version 0.1** | `FunCacheCluster`, `FunCacheServerGroup` with databases from anywhere; standalone and tier; all protocols that FunCache has; TLS, policies, draining, scaling, updates, pause, removal; bundle and Helm chart | P0 |
 | **2. Version 0.2** | `FunCacheRules`, changes without restart, `PerNode`, autoscaling, first `clusterRef` kinds and recipes for common databases | 7 to 16, names with several addresses |
 | **3. Version 0.3** | groups in other namespaces, PMM | – |

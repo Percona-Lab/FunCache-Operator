@@ -1,7 +1,7 @@
 # What FunCache needs to run well on Kubernetes
 
 A specification for the developers of [FunCache](https://github.com/Percona-Lab/FunCache), written for the operator described in [design.md](design.md).
-It is based on FunCache commit `0caf1a6` (27.1.2-dev, January 1, 2027). Statements about present behaviour come from reading that source, not from running it. Where one turns out to be wrong, the *required* behaviour still counts.
+It is based on FunCache commit `0caf1a6` (27.1.2-dev, January 1, 2027). Statements about present behaviour come from reading that source. Items marked **Seen** were then confirmed with the release 27.1.1 on a Kubernetes cluster: [results](phase0-results.md). Where another statement turns out to be wrong, the *required* behaviour still counts.
 
 ## How to use this
 
@@ -53,6 +53,8 @@ P0 is needed for the first usable version of the operator, P1 before anybody sho
 
 ## 2. Health endpoints
 
+**Seen:** a plain TCP probe on the SQL port can open a connection to the database each time.
+
 **Now:** `/metrics` and `/v1/*` are on the admin address and need the token if that is not local. `funcache node` has no HTTP at all. A probe would need the token in the pod specification, where many can read it.
 
 **Required:** a listener of its own, for both commands, without authentication, and with nothing confidential:
@@ -82,6 +84,8 @@ The answer is a small JSON with the reasons: `{"ready": false, "reasons": ["drai
 ## 3. Draining connections
 
 **Now:** after SIGTERM, `serve` lets its cache node leave, writes its accounts and ends. Client connections are cut, also in the middle of a transaction. New ones are accepted until the end.
+
+**Seen:** 40 clients with short transactions while three proxies were replaced: 41 transactions broken, 19 connections refused.
 
 **Required:** SIGTERM starts an orderly end, with
 
@@ -114,7 +118,7 @@ Metrics: `funcache_draining` (0 or 1), and `funcache_drained_connections_total{h
 
 In Kubernetes all parts start together, and nobody can promise an order. A process that ends because something is missing is started again after pauses that grow to 5 minutes, so it is also missing long after the cause is gone.
 
-**Now:** a proxy starts while the database or FoundationDB is away. But `shared::server::start` returns an error when it cannot read the secret or join the list. So `funcache node` ends, and so does `serve` with a `[node]` section, which contradicts "FunCache is started while FoundationDB is away: it passes everything on" in `docs/deployment.md`.
+**Now:** a proxy starts while the database or FoundationDB is away. But `shared::server::start` returns an error when it cannot read the secret or join the list. So `funcache node` ends, and so does `serve` with a `[node]` section, **Seen**, both, as crash loops, and it contradicts "FunCache is started while FoundationDB is away: it passes everything on" in `docs/deployment.md`.
 
 **Required**
 - A cache node waits and tries again, with a pause of up to 5 s and a log line once per minute, until it can join. It is alive, and not ready.
@@ -144,7 +148,7 @@ In Kubernetes all parts start together, and nobody can promise an order. A proce
 
 **Required**
 - `fdb.state_dir = "/var/lib/funcache"` (not set by default): FunCache copies the cluster file there and opens the copy. The copy is replaced when the given file has changed since it was last copied, at the start and while running. Otherwise the copy stays, since the client library may have updated it.
-- **The client library must include the fix for clients that hang if one coordinator's host name no longer resolves** ([apple/foundationdb#14338](https://github.com/apple/foundationdb/pull/14338), in 7.4.9). Builds use 7.4.8. The FoundationDB operator uses host names for coordinators by default, and in Kubernetes a name that stops resolving is normal. On January 1, 2027, 7.4.9 to 7.4.11 are marked as pre-releases, so decide which to use and test it against servers of 7.4.8.
+- **The client library must include the fix for clients that hang if one coordinator's host name no longer resolves** ([apple/foundationdb#14338](https://github.com/apple/foundationdb/pull/14338), in 7.4.9). Builds use 7.4.8. **Seen:** it matters as soon as additional client libraries are loaded, which the next point asks for: then 7.4.8 never connects, and 7.4.11 does. Without them 7.4.8 works. The FoundationDB operator uses host names for coordinators by default, and in Kubernetes a name that stops resolving is normal. On January 1, 2027, 7.4.9 to 7.4.11 are marked as pre-releases, so decide which to use and test it against servers of 7.4.8.
 - Support `FDB_NETWORK_OPTION_EXTERNAL_CLIENT_DIRECTORY` and put the client library of the next FoundationDB version into the image as soon as it is supported there. The FoundationDB operator refuses an upgrade as long as one connected client lacks the new protocol.
 - `funcache status` shows the version of the client library and the server.
 
@@ -152,7 +156,7 @@ In Kubernetes all parts start together, and nobody can promise an order. A proce
 
 ## 7. Cache nodes: a name apart from the address
 
-**Now:** `node.address` is where proxies connect, and also the name from which the share of the keys is calculated. In Kubernetes a restarted pod has a new IP address. With the IP as address, every restart moves all keys. With the DNS name of the pod, proxies may go on trying the old IP until the DNS cache lets go, often 30 s.
+**Now:** `node.address` is where proxies connect, and also the name from which the share of the keys is calculated. In Kubernetes a restarted pod has a new IP address. With the IP as address, every restart moves all keys (**Seen:** 10% of the results lost where the DNS name lost none). With the DNS name of the pod, proxies may go on trying the old IP until the DNS cache lets go, often 30 s.
 
 **Required:** `node.name`, by default the same as `address`. It alone is used for the calculation and as the key in the list. The operator sets `name = "cache-0"` and `address` to the IP of the pod.
 
@@ -163,7 +167,7 @@ In Kubernetes all parts start together, and nobody can promise an order. A proce
 
 ## 8. Cache nodes: ready means refilled
 
-**Now:** a restarted node gives its results to the others, and takes them back when it returns. If the next node stops before that is done, results are lost. Kubernetes replaces the next pod as soon as this one is *ready*, so *ready* has to mean that the next may go.
+**Now:** a restarted node gives its results to the others, and takes them back when it returns. If the next node stops before that is done, results are lost. Kubernetes replaces the next pod as soon as this one is *ready*, so *ready* has to mean that the next may go. **Seen:** with 420 MB in three nodes of 256 MB, 45% of the results were lost; with a pause of 15 s after each node, at most 9%.
 
 **Required**
 - `/readyz` of a node says 200 when it has joined **and** all other nodes have handed over what belongs to it (`settled` in `NodeStats` says something close to this already), or after `node.ready_wait`, 60 s by default. New clusters and single nodes are ready at once.
@@ -252,11 +256,11 @@ If this is too much at once: certificates first, then adding and removing groups
 
 ## 12. KILL and cancel behind a load balancer
 
-**Now:** a proxy translates `KILL 12345` and PostgreSQL's cancel requests with tables in its own memory (`conn_ids`, `cancel`). Both arrive on a *new* connection. Behind a Kubernetes Service with three proxies, that is another proxy in two of three cases, and the request fails. This breaks `Ctrl-C` in the clients and `setQueryTimeout` in JDBC, while the query goes on loading the database.
+**Now:** a proxy translates `KILL 12345` and PostgreSQL's cancel requests with tables in its own memory (`conn_ids`, `cancel`). Both arrive on a *new* connection. Behind a Kubernetes Service with three proxies, that is another proxy in two of three cases, and the request fails (**Seen:** 6 of 6). This breaks `Ctrl-C` in the clients and `setQueryTimeout` in JDBC, while the query goes on loading the database.
 
 **Required:** with FoundationDB configured, a proxy that gets a request for a connection it does not know finds the one that has it, and passes it on.
 
-- A connection id must be enough to find the proxy, for example some of its bits are a number that each proxy reserves in FoundationDB. Ids must be unique among the living proxies anyway: now two proxies give out the same ones, and `KILL` with the id of a connection elsewhere could hit another one here.
+- A connection id must be enough to find the proxy, for example some of its bits are a number that each proxy reserves in FoundationDB. Ids must be unique among the living proxies anyway: now two proxies give out the same ones (**Seen**), and `KILL` with the id of a connection elsewhere could hit another one here.
 - For PostgreSQL the key is made by the server. Either give clients a key of our own, or ask all proxies.
 - The way between proxies can use TLS and the secret as cache nodes do. If it needs a listener, document the port for the network policy.
 - The privileges are those of the one who asks, as now.
