@@ -15,10 +15,10 @@ kubectl apply --server-side -f https://raw.githubusercontent.com/Percona-Lab/Fun
 **0.1.0 is not released yet.** Until then, this takes the image of a tested commit:
 
 ```sh
-kubectl -n funcache-operator set image deploy/funcache-operator manager=ghcr.io/percona-lab/funcache-operator:main-1893948d1642
+kubectl -n funcache-operator set image deploy/funcache-operator manager=ghcr.io/percona-lab/funcache-operator:main-594f09a32bc8
 ```
 
-Or with Helm, from a clone of this repository: `helm install funcache-operator charts/funcache-operator -n funcache-operator --create-namespace --set image.tag=main-1893948d1642`.
+Or with Helm, from a clone of this repository: `helm install funcache-operator charts/funcache-operator -n funcache-operator --create-namespace --set image.tag=main-594f09a32bc8`.
 
 Then a tier, and a database behind it:
 
