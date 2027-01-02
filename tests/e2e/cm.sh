@@ -19,7 +19,7 @@ spec:
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
-spec: {image: "ghcr.io/percona-lab/funcache:27.1.2", admin: {tls: true}, proxy: {size: 3, localCache: 64Mi, maxConnections: 200}, tls: {issuerRef: {name: self}}}
+spec: {image: "ghcr.io/percona-lab/funcache:27.1.3", admin: {tls: true}, proxy: {size: 3, localCache: 64Mi, maxConnections: 200}, tls: {issuerRef: {name: self}}}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheServerGroup

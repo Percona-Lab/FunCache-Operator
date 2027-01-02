@@ -28,9 +28,17 @@ type State struct {
 		Seen          string   `json:"seen"`
 		Error         *string  `json:"error"`
 		RestartNeeded []string `json:"restart_needed"`
+		// All mistakes, from 27.1.3 on. The file may be in use without these groups.
+		Errors []ConfigError `json:"errors"`
 	} `json:"config"`
 	ServerGroups []GroupState `json:"server_groups"`
 	Problems     []Problem    `json:"problems"`
+}
+
+// ConfigError is a mistake in the settings of one group, or of none.
+type ConfigError struct {
+	ServerGroup *string `json:"server_group"`
+	Message     string  `json:"message"`
 }
 
 type GroupState struct {

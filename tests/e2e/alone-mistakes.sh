@@ -1,7 +1,7 @@
 # FunCache by itself: B3, R1, R2 and what else may go wrong. Nothing behind the groups; that is no mistake
 which jq >/dev/null || (apt-get update -qq; apt-get install -y -qq jq) >/dev/null 2>&1
 mkdir -p /root/rl && cd /root/rl && rm -rf * && chmod 777 .
-new=ghcr.io/percona-lab/funcache:main-3cec7b55c01c; old=ghcr.io/percona-lab/funcache:27.1.2
+new=ghcr.io/percona-lab/funcache:27.1.3; old=ghcr.io/percona-lab/funcache:27.1.2
 for i in $new $old; do k3s ctr image pull $i >/dev/null 2>&1; done
 run() { stop; k3s ctr run --rm --net-host --mount type=bind,src=/root/rl,dst=/c,options=rbind:ro "$1" rl funcache serve -c /c/f.toml >log 2>&1 & sleep 2.5; }
 stop() { k3s ctr task kill -s KILL rl >/dev/null 2>&1; sleep 1; k3s ctr container rm rl >/dev/null 2>&1; }

@@ -19,7 +19,7 @@ Addresses and Secrets are looked at every 30 seconds. **What changes is used wit
 
 **MongoDB:** add `loadBalanced=true` to the connection string, so that the driver stays on one connection for long results and transactions.
 
-**A mistake in one group stays there.** If its Secret is missing or a setting is wrong, the group says so in its status, and the proxies go on with its settings from before. This also holds for what only FunCache finds out. **But in a tier that has never run**, such a mistake keeps the proxies from starting; `kubectl get fcc -o wide` shows it.
+**A mistake in one group stays there.** If its Secret is missing or a setting is wrong, the group says so in its status, and the proxies go on with its settings from before. This also holds for what only FunCache finds out. **In a tier that has never run**, the other groups start without it, from FunCache 27.1.3 on. With 27.1.2, or if no group is left, the proxies do not start; `kubectl get fcc -o wide` shows it.
 
 ## Rules
 

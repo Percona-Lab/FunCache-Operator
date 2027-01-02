@@ -25,4 +25,6 @@ Scripts as they were run by hand on January 1 and 2, 2027, on three machines wit
 | `helm.sh` | the chart in place of the bundle; the tier removed and made again |
 | `fill.sh` | memory with full caches |
 | `alone-mistakes.sh` | FunCache by itself, without the operator: configurations with mistakes, `skip_invalid_groups` |
-| `skip.sh` | new tiers with one right and one wrong group, with and without `skip_invalid_groups` |
+| `skip.sh` | new tiers with one right and one wrong group |
+| `variable.sh`, `carotate.sh` | FunCache by itself: `FUNCACHE_SKIP_INVALID_GROUPS`; the authority of a database changes |
+| `ca.sh`, `ca2.sh` | the Secret with a tenant's authority is overwritten with something else |

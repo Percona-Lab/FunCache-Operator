@@ -71,7 +71,7 @@ metadata:
   name: cache
 spec:
   crVersion: 0.1.0              # filled in by the operator if empty
-  image: ghcr.io/percona-lab/funcache:27.1.2
+  image: ghcr.io/percona-lab/funcache:27.1.3
   pause: false
 
   proxy:
@@ -255,7 +255,7 @@ status:
   state: ready                  # initializing, ready, updating, paused, stopping, error
   host: shop-cache.default.svc  # of a server group
   port: 3306
-  version: 27.1.2
+  version: 27.1.3
   proxy:      {size: 3, ready: 3, updated: 3}
   cacheNodes: {size: 3, ready: 3, updated: 3}
   conditions: [Ready, Available, Progressing, FoundationDBReady, TLSReady, Healthy]

@@ -297,6 +297,10 @@ func (p *pass) template(component string, s *v1.PodSettings, x podParts) (*corev
 	if p.c.Spec.LogFormat == "JSON" {
 		env = append(env, corev1.EnvVar{Name: "FUNCACHE_LOG_FORMAT", Value: "json"})
 	}
+	if component == "proxy" {
+		// One tenant's mistake does not keep the others from starting. Not in the file, which 27.1.2 would refuse then.
+		env = append(env, corev1.EnvVar{Name: "FUNCACHE_SKIP_INVALID_GROUPS", Value: "true"})
+	}
 	t := &corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: notes},
 		Spec: corev1.PodSpec{

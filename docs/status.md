@@ -37,9 +37,18 @@ On three machines (4 CPUs and 16 GB each) with k3s 1.37, FunCache 27.1.2, Founda
 | The tier deleted and made again | ready after 9 s on the FoundationDB that had stayed, with the rule from before |
 | Proxies with a full cache of 64 MB, 24 clients, results up to 400 KB | at most 93 of 174 MiB used |
 
-The files of the release were tried once more after they had been built: `bundle.yaml`, `foundationdb-operator.yaml`, and the chart from its address. The coming FunCache 27.1.3 works with this version, too: [what was tested](funcache-requirements.md#3cec7b5-and-aa39994-before-the-release).
+The files of the release were tried once more after they had been built: `bundle.yaml`, `foundationdb-operator.yaml`, and the chart from its address.
 
 The API, and what the operator does with mistakes, with Secrets that change or are missing, and with names that are taken, is tested on each commit against a real API server.
+
+## After 0.1.0, not released yet
+
+With [FunCache 27.1.3](funcache-requirements.md#2713), on the same kind of machines:
+
+- **A mistake of one tenant does not keep a new tier from starting.** Needs FunCache 27.1.3; 27.1.2 works as before.
+- FunCache names the groups with mistakes, so nobody else's changes are taken back with theirs.
+- **Fixed:** a damaged certificate in `backend.tls.caSecretRef` of one tenant was passed on, and every proxy of the tier that started afterwards ended again and again. Now the tenant's status says so, and the former one stays in use. Anything else that is no certificate is found as well; with that, the tenant's connections failed while its state was `ready`.
+- An update of the operator from 0.1.0 replaces the proxies once, one after another: 29,200 transactions, none broken, each client disconnected once between transactions.
 
 ## What is missing
 

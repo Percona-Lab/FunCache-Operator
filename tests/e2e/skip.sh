@@ -4,7 +4,7 @@ t() { cat <<T
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: $1}
-spec: {image: "ghcr.io/percona-lab/funcache:main-3cec7b55c01c", proxy: {size: 2, localCache: 64Mi}, configuration: "$2"}
+spec: {image: "ghcr.io/percona-lab/funcache:27.1.3", proxy: {size: 2, localCache: 64Mi}, configuration: "$2"}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheServerGroup
@@ -18,7 +18,7 @@ spec: {clusterRef: {name: $1}, protocol: mysql, backend: {hosts: [mysql.db.svc]}
 ---
 T
 }
-(t skip "skip_invalid_groups = true"; t strict "") | $K apply -f - | wc -l; sleep 45
+(t skip ""; t strict "") | $K apply -f - | wc -l; sleep 45
 $K get fcc,fcg -o wide | cut -c1-330; $K get pods
 IP=$($K get svc skip-good-skip -o jsonpath='{.spec.clusterIP}'); mysql -h $IP -uroot -ptest shop --connect-timeout=3 -Nse 'select "the good one answers"' 2>&1 | grep -v Warn
 $K patch fcg skip-bad strict-bad --type merge -p '{"spec":{"configuration":""}}'; for i in $(seq 40); do [ "$($K get fcc,fcg -o jsonpath='{.items[*].status.state}')" = "ready ready ready ready ready ready" ] && break; sleep 1; done; echo "repaired after $i s"; $K get fcg

@@ -31,7 +31,7 @@ apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
 spec:
-  image: ghcr.io/percona-lab/funcache:27.1.2
+  image: ghcr.io/percona-lab/funcache:27.1.3
   logFormat: JSON
   admin: {tls: true}
   proxy: {size: 2, localCache: 64Mi, maxConnections: 300, connectionMaxAge: 20s}

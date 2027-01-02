@@ -25,7 +25,7 @@ apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
 spec:
-  image: ghcr.io/percona-lab/funcache:27.1.2
+  image: ghcr.io/percona-lab/funcache:27.1.3
   proxy: {size: 3}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
@@ -40,7 +40,7 @@ spec:
 ```
 $ kubectl get fcc,fcg
 NAME     STATE   MODE         PROXIES   NODES   GROUPS   VERSION   AGE
-cache    ready   Standalone   3         0       1        27.1.2    12s
+cache    ready   Standalone   3         0       1        27.1.3    12s
 
 NAME    CLUSTER   PROTOCOL   STATE   HOST                     PORT   AGE
 shop    cache     mysql      ready   shop-cache.default.svc   3306   12s

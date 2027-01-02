@@ -3,9 +3,16 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -589,6 +596,116 @@ func TestSettingsAreAppliedWhileProxiesRun(tt *testing.T) {
 	t.condition(t.group("shop").Status.Conditions, "BackendReachable", "False", "NoPrimary")
 	t.condition(t.cluster().Status.Conditions, "Healthy", "False", "MemoryShort")
 	t.condition(t.cluster().Status.Conditions, "Ready", "True", "Ready")
+}
+
+// From 27.1.3 on, proxies work without the groups that are wrong, and name them.
+func TestMistakesAreNamed(tt *testing.T) {
+	t := start(tt, "named")
+	t.must(t.create(standalone))
+	for _, n := range []string{"shop", "blog", "news"} {
+		x := strings.Replace(shop, "name: shop", "name: "+n, 1)
+		if n == "news" {
+			x = strings.Replace(x, "spec: {", "spec: {configuration: 'colour = 1', ", 1)
+		}
+		t.must(t.create(x))
+	}
+	t.run()
+	t.has(t.toml(), "colour")
+	t.scaled()
+	t.proxy("p1", "10.9.5.1")
+	wrong := func(s *funcache.State, groups ...string) {
+		for _, g := range groups {
+			s.Config.Errors = append(s.Config.Errors, funcache.ConfigError{ServerGroup: &g, Message: "group " + g + ": wrong"})
+		}
+	}
+	// A new tier: the wrong one leaves, and the others are there.
+	wrong(t.reports("10.9.5.1", "", "shop", "blog"), "news")
+	t.run()
+	t.condition(t.group("news").Status.Conditions, "Accepted", "False", "Refused")
+	t.has(t.group("news").Status.Message, "group news: wrong")
+	t.reports("10.9.5.1", "", "shop", "blog")
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Applied", "True", "Applied")
+	if strings.Contains(t.toml(), "colour") || t.group("news").Status.State != v1.StateError {
+		t.Fatal(t.toml())
+	}
+
+	// In a running one: back to what it had, for proxies that start later. What another one changes is used.
+	change := func(name, host, more string) {
+		g := t.group(name)
+		g.Spec.Backend.Hosts, g.Spec.Configuration = []string{host}, more
+		t.must(k8s.Update(ctx, g))
+	}
+	change("shop", "db2", "colour = 2")
+	change("blog", "db3", "")
+	t.run()
+	wrong(t.reports("10.9.5.1", "", "shop", "blog"), "shop")
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "False", "Refused")
+	t.has(t.toml(), "db3:3306")
+	if x := t.toml(); strings.Contains(x, "colour") || strings.Contains(x, "db2") {
+		t.Fatal(x)
+	}
+	t.reports("10.9.5.1", "", "shop", "blog")
+	t.run()
+	t.condition(t.group("blog").Status.Conditions, "Applied", "True", "Applied")
+	if x := t.toml(); strings.Contains(x, "colour") {
+		t.Fatal(x)
+	}
+	change("shop", "db2", "")
+	change("news", "db4", "")
+	t.run()
+	t.reports("10.9.5.1", "", "shop", "blog", "news")
+	t.run()
+	t.has(t.toml(), "db2:3306", "db3:3306", "db4:3306")
+	t.condition(t.group("news").Status.Conditions, "Applied", "True", "Applied")
+
+	// Refused as a whole: two at once, and the third one is innocent.
+	change("shop", "db5", "colour = 3")
+	change("blog", "db6", "")
+	change("news", "db7", "colour = 3")
+	t.run()
+	wrong(t.reports("10.9.5.1", "group shop: wrong", "shop", "blog", "news"), "shop", "news")
+	t.run()
+	t.has(t.toml(), "db2:3306", "db6:3306", "db4:3306")
+	t.condition(t.group("blog").Status.Conditions, "Accepted", "True", "Accepted")
+	t.condition(t.group("news").Status.Conditions, "Accepted", "False", "Refused")
+}
+
+// A Secret that is overwritten with something else changes nothing.
+func TestAuthorityThatIsNone(tt *testing.T) {
+	t := start(tt, "authority")
+	t.must(t.create(standalone))
+	t.must(t.create("{apiVersion: v1, kind: Secret, metadata: {name: ca}, stringData: {ca.crt: nonsense}}"))
+	t.must(t.create(strings.Replace(shop, "backend: {", "backend: {tls: {mode: verify, caSecretRef: {name: ca, key: ca.crt}}, ", 1)))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "False", "ConfigurationInvalid")
+	s := get(t, "ca", &corev1.Secret{})
+	good := certificate(tt)
+	s.Data["ca.crt"] = good
+	t.must(k8s.Update(ctx, s))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "True", "Accepted")
+	s.Data["ca.crt"] = append(bytes.Clone(good), "-----BEGIN CERTIFICATE-----\nMIIBdamaged!!\n-----END CERTIFICATE-----\n"...)
+	t.must(k8s.Update(ctx, s))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "False", "ConfigurationInvalid")
+	if !bytes.Equal(get(t, "cache-files", &corev1.Secret{}).Data[funcache.FileKey("shop", funcache.CA)], good) {
+		t.Fatal("the former one is gone")
+	}
+}
+
+func certificate(t *testing.T) []byte {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	b, err := x509.CreateCertificate(rand.Reader, c, c, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b})
 }
 
 func TestDataOfAGroupGoesWithIt(tt *testing.T) {

@@ -1,0 +1,12 @@
+# The CA of a database changes while a proxy runs, then the certificate of the database
+cd /root/rl; rm -rf *; new=ghcr.io/percona-lab/funcache:27.1.3; eval "$(sed -n '/^stop()/,/^st()/p' ../variable.sh | sed 's/sleep 2.5; }/sleep 4; }/')"
+which mysql >/dev/null || (apt-get update -qq; apt-get install -y -qq mysql-client) >/dev/null 2>&1
+mk() { openssl req -x509 -newkey rsa:2048 -nodes -keyout k$1 -out ca$1 -subj /CN=ca$1 -days 30 2>/dev/null; openssl req -newkey rsa:2048 -nodes -keyout s$1.key -out s$1.csr -subj /CN=db 2>/dev/null; printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\n' > ext; openssl x509 -req -in s$1.csr -CA ca$1 -CAkey k$1 -CAcreateserial -extfile ext -days 30 -out s$1.crt 2>/dev/null; }
+mk 1; mk 2; mkdir t; cp ca1 t/ca.pem; cp s1.crt t/server-cert.pem; cp s1.key t/server-key.pem; chmod -R a+rX .; chmod 644 t/*
+k3s ctr image pull docker.io/library/mysql:8.4 >/dev/null 2>&1; k3s ctr task kill -s KILL db >/dev/null 2>&1; k3s ctr container rm db >/dev/null 2>&1
+k3s ctr run --rm --net-host --env MYSQL_ROOT_PASSWORD=test --env MYSQL_ROOT_HOST=% --mount type=bind,src=/root/rl/t,dst=/t,options=rbind:ro docker.io/library/mysql:8.4 db docker-entrypoint.sh mysqld --port=13306 --mysqlx=OFF --ssl-ca=/t/ca.pem --ssl-cert=/t/server-cert.pem --ssl-key=/t/server-key.pem >db.log 2>&1 &
+d() { mysql -h 127.0.0.1 -P 13306 -uroot -ptest -Nse "$1" 2>/dev/null; }; for i in $(seq 60); do d 'select 1' >/dev/null && break; sleep 1; done
+cp ca1 ca; conf() { printf 'reload_interval = "1s"\n'; printf '[[group]]\nname = "g"\nlisten = "127.0.0.1:4001"\nbackend.address = "127.0.0.1:13306"\nbackend.tls = "verify"\nbackend.ca = "/c/ca"\n%s\n' "$1"; }; conf | use
+run $new FUNCACHE_SKIP_INVALID_GROUPS=true; q() { echo "$1: $(mysql -h 127.0.0.1 -P 4001 -uroot -ptest --connect-timeout=5 -Nse 'select "answers"' 2>&1 | grep -v Warn)"; }
+q "first CA"; cat ca2 ca1 > both; cat both > ca; chmod 644 ca; cp s2.crt t/server-cert.pem; cp s2.key t/server-key.pem; cp ca2 t/ca.pem; sleep 11; d 'alter instance reload tls'; q "file has both CAs for 11 s, database has the new certificate"
+curl -s 127.0.0.1:3380/v1/state | jq -c '.problems'; curl -s -X POST 127.0.0.1:3380/v1/reload >/dev/null; q "asked to reload"; conf $'[group.quota]\nmax_connections = 50' | use; sleep 3; q "another setting of the group changed"; run $new FUNCACHE_SKIP_INVALID_GROUPS=true; q "restarted"; stop; k3s ctr task kill -s KILL db >/dev/null 2>&1

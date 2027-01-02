@@ -1,7 +1,7 @@
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; K="kubectl -n shop"
 helm -n ops uninstall fco >/dev/null; kubectl apply --server-side --force-conflicts -f deploy/bundle.yaml >/dev/null; kubectl -n funcache-operator rollout status deploy/funcache-operator --timeout 60s | tail -1
 kubectl create ns first; kubectl -n first apply -f - >/dev/null <<'Y'
-{apiVersion: funcache.fundataworks.com/v1alpha1, kind: FunCacheCluster, metadata: {name: cache}, spec: {image: "ghcr.io/percona-lab/funcache:27.1.2", logFormat: JSON, proxy: {size: 1, localCache: 64Mi, maxConnections: 100, connectionMaxAge: 10s}}}
+{apiVersion: funcache.fundataworks.com/v1alpha1, kind: FunCacheCluster, metadata: {name: cache}, spec: {image: "ghcr.io/percona-lab/funcache:27.1.3", logFormat: JSON, proxy: {size: 1, localCache: 64Mi, maxConnections: 100, connectionMaxAge: 10s}}}
 ---
 {apiVersion: funcache.fundataworks.com/v1alpha1, kind: FunCacheServerGroup, metadata: {name: app}, spec: {clusterRef: {name: cache}, protocol: mysql, backend: {hosts: [mysql.db.svc]}, configuration: "colour = 5"}}
 Y

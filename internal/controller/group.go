@@ -3,10 +3,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"slices"
@@ -166,39 +169,67 @@ func tableHash(t funcache.Table) string {
 	return hashOf(b)
 }
 
-// learn from the proxies what became of the file with this hash. They take all of it or nothing, so what one group has wrong
-// has to go, or no other group could change any more, and a proxy that starts would end again.
+// learn from the proxies what became of the file with this hash. What is wrong has to go: until 27.1.2, no other group could change
+// any more, and later versions start without that group, although it has settings from before.
 func (k *kept) learn(hash string, proxies []*answer) {
-	why := ""
+	why, applied, wrong := "", false, map[string]string{}
 	for _, a := range proxies {
 		c := &a.state.Config
-		if c.Applied == "sha256:"+hash {
-			k.Applied = k.Now
-			return
-		}
-		if c.Seen == "sha256:"+hash && c.Error != nil {
+		switch {
+		case c.Applied == "sha256:"+hash:
+			applied = true
+		case c.Seen == "sha256:"+hash && c.Error != nil:
 			why = *c.Error
+		default:
+			continue
 		}
+		for _, e := range c.Errors {
+			if e.ServerGroup != nil {
+				wrong[*e.ServerGroup] = e.Message
+			} else {
+				wrong[""] = e.Message
+			}
+		}
+	}
+	changed := func(n string) bool { return tableHash(k.Now[n]) != tableHash(k.Applied[n]) }
+	if applied {
+		used := maps.Clone(k.Now)
+		for n, why := range wrong {
+			if n == "" || k.Now[n] == nil {
+				continue
+			}
+			if changed(n) {
+				k.Refused[n] = refused{tableHash(k.Now[n]), why}
+			}
+			if delete(used, n); k.Applied[n] != nil {
+				used[n] = k.Applied[n]
+			}
+		}
+		k.Applied = used
+		return
 	}
 	if why == "" || len(k.Applied) == 0 {
 		return
 	}
-	var all, named []string
-	for _, n := range slices.Sorted(maps.Keys(k.Now)) {
-		if tableHash(k.Now[n]) == tableHash(k.Applied[n]) {
-			continue
+	if len(wrong) == 0 {
+		// 27.1.2 does not always say which one it is. Then it is one of those that have changed.
+		all := map[string]string{}
+		for n := range k.Now {
+			if changed(n) {
+				all[n] = why
+			}
+			if n != "" && changed(n) && (strings.Contains(why, "group "+n+":") || strings.Contains(why, "group "+n+".")) {
+				wrong[n] = why
+			}
 		}
-		all = append(all, n)
-		if n != "" && (strings.Contains(why, "group "+n+":") || strings.Contains(why, "group "+n+".")) {
-			named = append(named, n)
+		if len(wrong) == 0 {
+			wrong = all
 		}
 	}
-	// It does not always say which one it is. Then it is one of those that have changed.
-	if len(named) > 0 {
-		all = named
-	}
-	for _, n := range all {
-		k.Refused[n] = refused{tableHash(k.Now[n]), why}
+	for n, why := range wrong {
+		if changed(n) {
+			k.Refused[n] = refused{tableHash(k.Now[n]), why}
+		}
 	}
 }
 
@@ -388,10 +419,32 @@ func (p *pass) render(ctx context.Context, g *group) (funcache.Table, map[string
 		if err != nil {
 			return nil, nil, err
 		}
+		// FunCache would refuse it, and what it had before is gone by then.
+		if err := authorities(b); err != nil {
+			return nil, nil, fmt.Errorf("Secret %s, key %s: %w", ca.Name, ca.Key, err)
+		}
 		files[funcache.FileKey(g.g.Name, funcache.CA)] = b
 	}
 	t, err := funcache.Group(g.g, hosts, g.g.Status.ProxyPort, g.g.Status.ProxyReadsPort, p.c.Spec.FoundationDB == nil)
 	return t, files, err
+}
+
+// authorities: are these certificates, all of them? One that is damaged is enough for a proxy not to start.
+func authorities(b []byte) error {
+	n := 0
+	for rest := b; ; n++ {
+		var x *pem.Block
+		if x, rest = pem.Decode(rest); x == nil {
+			break
+		}
+		if _, err := x509.ParseCertificate(x.Bytes); x.Type != "CERTIFICATE" || err != nil {
+			return fmt.Errorf("something in it is not a certificate")
+		}
+	}
+	if n == 0 || n != bytes.Count(b, []byte("-----BEGIN ")) {
+		return fmt.Errorf("no certificate, or a damaged one")
+	}
+	return nil
 }
 
 func (p *pass) secretKey(ctx context.Context, name, key string) ([]byte, error) {
@@ -556,6 +609,8 @@ func (p *pass) judge(cfg *config, serving bool) {
 		for _, code := range problems {
 			x := first[code]
 			switch {
+			case code == "GroupInvalid":
+				g.say(v1.ConditionAccepted, false, "Refused", "FunCache does not take it: %s", x.Message)
 			case changes(code):
 				followed = x
 			case x.Error() || code == "MonitorLoginFailed":
