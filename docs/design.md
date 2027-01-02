@@ -1,6 +1,6 @@
 # Design of the FunCache operator
 
-**Version 0.1 is built, January 1, 2027**: [what works and was tested](status.md). This document also describes what comes later; the [plan](#plan) says when.
+**Version 0.1 is built, January 2, 2027**: [what works and was tested](status.md). This document also describes what comes later; the [plan](#plan) says when.
 
 An operator that runs [FunCache](https://github.com/Percona-Lab/FunCache) on Kubernetes through its whole life: install, configure, connect to databases, secure, watch, scale, update, pause, and remove. Apache 2.0.
 
@@ -71,7 +71,7 @@ metadata:
   name: cache
 spec:
   crVersion: 0.1.0              # filled in by the operator if empty
-  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  image: ghcr.io/percona-lab/funcache:27.1.2
   pause: false
 
   proxy:
@@ -150,30 +150,28 @@ metadata:
   name: shop-rules
 spec:
   serverGroupRef: {name: shop}
-  liveRules: Allow              # Deny: everything must come from Git
   queries:
-    - name: front-page
-      sql: "SELECT id, name, price FROM products WHERE featured = ? ORDER BY rank"
+    - sql: "SELECT id, name, price FROM products WHERE featured = ? ORDER BY rank"
       database: shop
       ttl: 30s
-    - {name: monthly-report, id: 2c0c9e3f7a514b7e, databaseTimeout: 10m, databaseRunning: 1}
+    - {id: 2c0c9e3f7a514b7e, databaseTimeout: 10m, databaseRunning: 1}
   tables: [{name: "shop.prices", ttl: 5s, hard: true}]
   users:  [{name: reports, ttl: 5m}]
-  limits: {users: [{name: reports, databaseRunning: 2}]}
+  userLimits: [{name: reports, databaseRunning: 2}]
 ```
 
 **Live and declared rules live side by side.** DBAs and AI assistants change rules while looking at the effect, and Git holds what should last. Each declared rule carries its owner in FunCache (FC 11):
 
 | | |
 |---|---|
-| A live rule that no resource names | stays. The operator never deletes it, and reports how many there are |
+| A live rule that no resource names | stays. The operator never deletes it |
 | Somebody changes a declared rule live | refused with the name of the owner; `--force` holds until the next synchronization |
 | A resource names a rule that exists live | condition `Conflict`, nothing is changed, until `takeOver: true` |
-| Two resources name the same rule | the older one has it, the other gets `Conflict` |
+| Two resources name the same rule | the first one has it, the other gets `Conflict` |
 | Emergency: suspend a user, block a query | always possible live, and stays until taken back live |
-| A live rule proved good | `funcache export` prints it as a `FunCacheRules` |
+| A live rule proved good | `funcache export` prints it. Later as a `FunCacheRules` |
 
-The comparison is by content and not only by name, after each change and every 5 minutes.
+FunCache compares by content and not only by name, after each change and every 30 seconds.
 
 ## How things work
 
@@ -193,13 +191,15 @@ It holds rules, limits, usage and the list of cache nodes: little data, but all 
 - Several `FunCacheCluster`s can use one FoundationDB, each with a prefix made from namespace and name.
 - **Deleting** a `FoundationDBCluster` deletes its data. So with `Retain`, the default, it stays when the `FunCacheCluster` goes, and the operator says so in an event.
 
-Without FoundationDB, a rule that is set live holds in one proxy only, and is lost with its pod. Limits count for each proxy. What is in the resources, and comments in queries, hold everywhere. From 0.2 on, so do `FunCacheRules`.
+Without FoundationDB, a rule that is set live holds in one proxy only, and is lost with its pod. Limits count for each proxy. What is in the resources, and comments in queries, hold everywhere. So do `FunCacheRules`, which the operator gives to each proxy.
 
 ### Changing the configuration
 
-One ConfigMap has the configuration, Secrets are mounted as files (FC 5), names and addresses of pods come from the environment (FC 7). FunCache applies what it can by itself (FC 9), and the operator looks at the state of each pod: has it the new checksum, and does it need a restart? Only then are pods replaced. So **adding a tenant or renewing a certificate disconnects nobody.**
+Secrets are mounted as files (FC 5), names and addresses of pods come from the environment (FC 7). FunCache applies what it can by itself (FC 9), and the operator looks at the state of each pod: has it the new checksum, and does it need a restart? Only then are pods replaced. So **adding a tenant or renewing a certificate disconnects nobody.**
 
-Until FC 9 is there, the checksum is an annotation of the pods, and each change replaces them one by one.
+- The file of the proxies is in the same Secret as the passwords and certificates that it names, so both change in the same moment. The ConfigMap has a copy for people, and the settings that the proxies used last.
+- The kubelet may take more than a minute to notice a changed Secret. An annotation on the pods makes it look at once.
+- FunCache takes a file as a whole or not at all. If it refuses one, the operator puts back the settings of the group that is to blame, and remembers what was refused.
 
 ### Replacing and removing pods
 
@@ -233,7 +233,7 @@ There is no automatic choice of versions, and no version service.
 
 `pause: true` scales proxies and cache nodes to zero. Applications lose this way to the database, so `Available` becomes false; FoundationDB and everything declared stay.
 
-Removal: proxies drain, cache nodes end at once. Finalizers, all optional as in other Percona operators: `funcache.fundataworks.com/delete-ssl`, `funcache.fundataworks.com/purge-data` (rules and usage in a FoundationDB that stays). Removing a server group closes its Service, drains its sessions and purges its data, so that a later group of the same name starts clean. A finalizer that cannot finish because FoundationDB is gone gives up after 5 minutes with an event.
+Removal: proxies drain, cache nodes end at once. Removing a server group closes its Service, drains its sessions and purges its data, so that a later group of the same name starts clean, unless its `deletionPolicy` is `Retain`. A finalizer, `funcache.fundataworks.com/data`, holds the resource until then. A Job does it, because there may be no proxy any more. `FunCacheRules` have a finalizer as well, which takes their rules out of FunCache. Both let go if the cluster is gone.
 
 ### Security
 
@@ -256,12 +256,12 @@ status:
   host: shop-cache.default.svc  # of a server group
   port: 3306
   version: 27.1.2
-  proxy:      {size: 3, ready: 3, updated: 3, inSync: 3}
-  cacheNodes: {size: 3, ready: 3, updated: 3, memory: 12Gi}
-  conditions: [Ready, Available, Progressing, FoundationDBReady, ConfigurationApplied, TLSReady]
+  proxy:      {size: 3, ready: 3, updated: 3}
+  cacheNodes: {size: 3, ready: 3, updated: 3}
+  conditions: [Ready, Available, Progressing, FoundationDBReady, TLSReady, Healthy]
 ```
 
-A `FunCacheServerGroup` has `Ready`, `BackendReachable`, `ChangesFollowed`; `FunCacheRules` has `Applied`, `Conflict`, and the number of live rules. **A problem of one database makes its group not ready, and never the cluster**, because other tenants are not concerned.
+A `FunCacheServerGroup` has `Ready`, `Accepted`, `Applied`, `BackendReachable` and `ChangesFollowed`; `FunCacheRules` has `Ready`, with the reasons `Synced`, `Conflict` and `Invalid`. **A problem of one database makes its group not ready, and never the cluster**, because other tenants are not concerned.
 
 ### Databases from anywhere
 
@@ -313,8 +313,8 @@ Known limits there: its user interface has no way to choose another instance, an
 | | What | Needs from FunCache |
 |---|---|---|
 | **0. Try the risky parts** ([done](phase0-results.md)) | three-pod FoundationDB with its operator; FunCache against it with host names as coordinators; handover of cache nodes in a StatefulSet; a Service that prefers the same node | 1 |
-| **1. Version 0.1** | `FunCacheCluster`, `FunCacheServerGroup` with databases from anywhere; standalone and tier; all protocols that FunCache has; TLS, policies, draining, scaling, updates, pause, removal; bundle and Helm chart | P0 |
-| **2. Version 0.2** | `FunCacheRules`, changes without restart, `PerNode`, autoscaling, first `clusterRef` kinds and recipes for common databases | 7 to 16, names with several addresses |
+| **1. Version 0.1** | `FunCacheCluster`, `FunCacheServerGroup` with databases from anywhere; standalone and tier; all protocols that FunCache has; TLS, policies, draining, scaling, updates, pause, removal; bundle and Helm chart. Since January 2 also `FunCacheRules` and changes without restart | done |
+| **2. Version 0.2** | `PerNode`, autoscaling as a part of the resource, alerts, TLS to FoundationDB, first `clusterRef` kinds and recipes for common databases | – |
 | **3. Version 0.3** | groups in other namespaces, PMM | – |
 | **4. OpenEverest** | `provider-funcache` | – |
 | Only if asked for | injected sidecars, OLM, rules through a user interface | |

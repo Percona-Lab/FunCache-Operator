@@ -1,0 +1,6 @@
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; K="kubectl -n shop"
+bash e/under.sh image 110 "$K patch fcc cache --type merge -p '{\"spec\":{\"image\":\"ghcr.io/percona-lab/funcache:main-6631323e0fe8\"}}'; for i in \$(seq 100); do [ \"\$($K get fcc cache -o jsonpath='{.status.version} {.status.state}')\" = '27.1.3-dev ready' ] && break; sleep 1; done"
+$K get fcc; $K get pods -l app.kubernetes.io/name=funcache -o custom-columns=N:.metadata.name,I:.spec.containers[0].image --no-headers
+$K apply -f e/g3.yaml >/dev/null; for i in $(seq 40); do [ "$($K get fcg blog -o jsonpath='{.status.state}')" = ready ] && break; sleep 0.5; done
+$K patch fcc cache --type merge -p '{"spec":{"pause":true}}' >/dev/null; sleep 2; $K delete fcg blog --wait=false; t=$(date +%s); for i in 1 2 3 4; do sleep 12; $K get fcg blog -o jsonpath='{.status.message}{"\n"}' 2>/dev/null; done; $K wait --for delete fcg/blog --timeout 90s; echo "deleted in $(($(date +%s)-t)) s"; $K get fcc -o wide
+$K patch fcc cache --type merge -p '{"spec":{"pause":false}}' >/dev/null; t=$(date +%s); sleep 3; for i in $(seq 60); do [ "$($K get fcc cache -o jsonpath='{.status.state}')" = ready ] && break; sleep 1; done; echo "running again after $(($(date +%s)-t)) s"

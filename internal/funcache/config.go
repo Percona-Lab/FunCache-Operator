@@ -40,7 +40,8 @@ type Table = map[string]any
 
 // Settings that the operator makes, and so refuses elsewhere. A name without a dot stands for all below it.
 var (
-	ownedByOperator = []string{"cluster", "protocol", "listen", "socket_mode", "max_connections", "group", "users", "backend", "reads",
+	ownedByOperator = []string{"cluster", "protocol", "listen", "socket_mode", "max_connections", "group", "users", "backend", "reads", "name",
+		"reload_interval", "connection_max_age", "memory", "admin.tls",
 		"mirror", "policy", "quota", "user_quota", "user_quotas", "node", "health", "shutdown", "tls", "cache.local_size",
 		"fdb.cluster_file", "fdb.state_dir", "fdb.prefix", "admin.listen", "admin.mcp"}
 	ownedInGroup = []string{"name", "protocol", "listen", "users", "policy", "backend.address", "backend.tls", "backend.ca",
@@ -198,13 +199,20 @@ func limits(t Table, name string, l *v1.Limits) {
 	if l.SharedSize != nil {
 		set("shared_size", size(*l.SharedSize))
 	}
-	for k, n := range map[string]*int64{"max_connections": l.MaxConnections, "database_running": l.DatabaseRunning, "database_queries": l.DatabaseQueries} {
+	for k, n := range map[string]*int64{"max_connections": l.MaxConnections, "database_running": l.DatabaseRunning, "database_queries": l.DatabaseQueries,
+		"request_units": l.RequestUnits} {
 		if n != nil {
 			set(k, *n)
 		}
 	}
 	if l.DatabaseTimeout != nil {
 		set("database_timeout", duration(l.DatabaseTimeout.Duration))
+	}
+	if l.DatabaseWait != nil {
+		set("database_wait", duration(l.DatabaseWait.Duration))
+	}
+	if l.DatabaseTrial != nil {
+		set("database_trial", *l.DatabaseTrial)
 	}
 }
 
@@ -217,11 +225,18 @@ func fdb(t Table, c *v1.FunCacheCluster) {
 // Prefix of everything that the tier has in FoundationDB.
 func Prefix(c *v1.FunCacheCluster) string { return c.Namespace + "." + c.Name }
 
-// Proxy makes the configuration of all proxies.
-func Proxy(c *v1.FunCacheCluster, groups []Table) (string, error) {
+// Proxy makes the configuration of all proxies, without the groups.
+func Proxy(c *v1.FunCacheCluster) (Table, error) {
 	t, err := Parse(c.Spec.Configuration, false)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	// Changes of the file, without a restart.
+	t["reload_interval"] = "2s"
+	// Do less before the container is full, instead of being killed.
+	put(t, "memory.limit", "auto")
+	if a := c.Spec.Proxy.ConnectionMaxAge; a != nil {
+		t["connection_max_age"] = duration(a.Duration)
 	}
 	p := &c.Spec.Proxy
 	t["max_connections"] = int64(p.MaxConnections)
@@ -239,16 +254,26 @@ func Proxy(c *v1.FunCacheCluster, groups []Table) (string, error) {
 		put(t, "tls.mode", "on")
 		put(t, "tls.cert", TLSDir+"/tls.crt")
 		put(t, "tls.key", TLSDir+"/tls.key")
+		if c.Spec.Admin.TLS {
+			put(t, "admin.tls.cert", TLSDir+"/tls.crt")
+			put(t, "admin.tls.key", TLSDir+"/tls.key")
+		}
 	}
 	if c.Spec.FoundationDB != nil {
 		fdb(t, c)
 	}
+	return t, nil
+}
+
+// Text makes the file of the proxies.
+func Text(common Table, groups []Table) (string, error) {
+	t := maps.Clone(common)
 	t["group"] = groups
 	return marshal(t)
 }
 
-// Node makes the configuration of one cache node.
-func Node(c *v1.FunCacheCluster, address string, leave time.Duration) (string, error) {
+// Node makes the configuration of all cache nodes. Name and address come from the command line.
+func Node(c *v1.FunCacheCluster, leave time.Duration) (string, error) {
 	all, err := Parse(c.Spec.Configuration, false)
 	if err != nil {
 		return "", err
@@ -262,9 +287,11 @@ func Node(c *v1.FunCacheCluster, address string, leave time.Duration) (string, e
 	}
 	fdb(t, c)
 	put(t, "node.listen", listen(NodePort))
-	put(t, "node.address", fmt.Sprintf("%s:%d", address, NodePort))
 	put(t, "node.size", size(c.Spec.CacheNodes.Memory))
 	put(t, "node.leave_time", duration(leave))
+	// The others give back what belongs to this one before it counts as ready.
+	put(t, "node.ready_wait", duration(max(time.Minute, 2*leave)))
+	put(t, "memory.limit", "auto")
 	put(t, "health.listen", listen(HealthPort))
 	put(t, "health.metrics", true)
 	return marshal(t)

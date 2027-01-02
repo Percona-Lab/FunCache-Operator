@@ -58,6 +58,14 @@ rules:
   - get
   - patch
 - apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+- apiGroups:
   - cert-manager.io
   resources:
   - certificates
@@ -79,6 +87,7 @@ rules:
   - funcache.fundataworks.com
   resources:
   - funcacheclusters
+  - funcacherules
   - funcacheservergroups
   verbs:
   - get
@@ -90,6 +99,7 @@ rules:
   - funcache.fundataworks.com
   resources:
   - funcacheclusters/finalizers
+  - funcacherules/finalizers
   - funcacheservergroups/finalizers
   verbs:
   - update
@@ -97,6 +107,7 @@ rules:
   - funcache.fundataworks.com
   resources:
   - funcacheclusters/status
+  - funcacherules/status
   - funcacheservergroups/status
   verbs:
   - get

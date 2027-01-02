@@ -41,12 +41,16 @@ func (p *pass) names() []string {
 			out = append(out, h, h+"."+ns, h+"."+ns+".svc", h+"."+ns+".svc.cluster.local")
 		}
 	}
+	if p.c.Spec.Admin.TLS {
+		// For kubectl port-forward.
+		out = append(out, "localhost")
+	}
 	slices.Sort(out)
 	return out
 }
 
-// certificate gives the name of the Secret with the certificate of the proxies, and what is in it. Empty: none yet.
-func (p *pass) certificate(ctx context.Context) (string, []byte, error) {
+// certificate gives the name of the Secret with the certificate of the proxies. Empty: none yet.
+func (p *pass) certificate(ctx context.Context) (string, error) {
 	t := &p.c.Spec.TLS
 	secret := func(name string) ([]byte, error) {
 		s := &corev1.Secret{}
@@ -58,14 +62,12 @@ func (p *pass) certificate(ctx context.Context) (string, []byte, error) {
 		}
 		return s.Data["tls.crt"], nil
 	}
-	name := p.c.Name + "-tls"
+	name := p.tlsSecret()
 	switch {
 	case t.Mode == v1.TLSOff:
-		return "", nil, nil
+		return "", nil
 	case t.Mode == v1.TLSSecret:
-		name = t.SecretName
 	case t.IssuerRef != nil:
-		name = p.c.Name + "-cert"
 		c := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 			"secretName": name,
 			"dnsNames":   anys(p.names()),
@@ -80,36 +82,36 @@ func (p *pass) certificate(ctx context.Context) (string, []byte, error) {
 		if len(p.groups) > 0 {
 			if err := p.apply(ctx, c, p.c); meta.IsNoMatchError(err) {
 				p.say(v1.ConditionTLSReady, false, "CertManagerMissing", "tls.issuerRef needs cert-manager, which is not installed")
-				return "", nil, nil
+				return "", nil
 			} else if err != nil {
-				return "", nil, err
+				return "", err
 			}
 		}
 	default:
 		if err := p.ownCertificate(ctx, name); err != nil {
-			return "", nil, err
+			return "", err
 		}
 	}
 	crt, err := secret(name)
 	if apierrors.IsNotFound(err) {
 		p.say(v1.ConditionTLSReady, false, "WaitingForCertificate", "there is no Secret %s yet", name)
-		return "", nil, nil
+		return "", nil
 	}
 	if err != nil {
 		p.say(v1.ConditionTLSReady, false, "CertificateInvalid", "%s", err)
-		return "", nil, nil
+		return "", nil
 	}
 	b, _ := pem.Decode(crt)
 	c, err := x509.ParseCertificate(b.Bytes)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if time.Now().After(c.NotAfter) {
 		p.say(v1.ConditionTLSReady, false, "CertificateExpired", "the certificate in Secret %s ended on %s", name, c.NotAfter.Format(time.DateOnly))
 	} else {
 		p.say(v1.ConditionTLSReady, true, "Ready", "valid until %s", c.NotAfter.Format(time.DateOnly))
 	}
-	return name, crt, nil
+	return name, nil
 }
 
 // ownCertificate is signed by an authority for this cluster alone, and renewed 30 days before its end. The authority is

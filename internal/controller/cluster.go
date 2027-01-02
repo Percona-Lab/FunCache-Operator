@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ const manager = "funcache-operator"
 // +kubebuilder:rbac:groups=funcache.fundataworks.com,resources=funcacheclusters/status;funcacheservergroups/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=funcache.fundataworks.com,resources=funcacheclusters/finalizers;funcacheservergroups/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;create;delete
 // +kubebuilder:rbac:groups="",resources=services;configmaps;secrets;serviceaccounts,verbs=get;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;patch;update
 // +kubebuilder:rbac:groups="",resources=nodes;persistentvolumeclaims,verbs=get
@@ -68,6 +70,13 @@ type Reconciler struct {
 	FDBOperatorNamespace string
 	// Where this operator runs.
 	Namespace string
+	states    Asker
+}
+
+// New makes one that reaches the pods over the network.
+func New(r Reconciler) *Reconciler {
+	r.states = Pods
+	return &r
 }
 
 func (r *Reconciler) SetupWithManager(m ctrl.Manager) error {
@@ -86,6 +95,13 @@ type pass struct {
 	*Reconciler
 	c      *v1.FunCacheCluster
 	groups []*group
+	// Groups that are being deleted, and those of them that can go now.
+	leaving, gone []*group
+	admin         *funcache.Admin
+	pods          []corev1.Pod
+	answers       []*answer
+	// Why FunCache does not want what the spec of the cluster says.
+	refused string
 	// For conditions of the cluster.
 	now []metav1.Condition
 }
@@ -108,9 +124,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	p := &pass{Reconciler: r, c: &v1.FunCacheCluster{}}
 	for i := range list.Items {
-		if g := &list.Items[i]; g.Spec.ClusterRef.Name == req.Name && g.DeletionTimestamp.IsZero() {
-			p.groups = append(p.groups, &group{g: g, old: g.DeepCopy()})
+		g := &list.Items[i]
+		if g.Spec.ClusterRef.Name != req.Name {
+			continue
 		}
+		to := &p.groups
+		if !g.DeletionTimestamp.IsZero() {
+			to = &p.leaving
+		}
+		*to = append(*to, &group{g: g, old: g.DeepCopy()})
 	}
 	err := r.Live.Get(ctx, req.NamespacedName, p.c)
 	if apierrors.IsNotFound(err) || err == nil && !p.c.DeletionTimestamp.IsZero() {
@@ -131,8 +153,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: again}, join(err, p.publish(ctx, old))
 }
 
-// Groups without a cluster wait for it.
+// Groups without a cluster wait for it. Those that are being deleted leave their data: it belongs to the cluster.
 func (p *pass) orphans(ctx context.Context) error {
+	for _, g := range p.leaving {
+		if err := p.finalizer(ctx, g.g, dataFinalizer, false); err != nil {
+			return err
+		}
+	}
 	for _, g := range p.groups {
 		g.say(v1.ConditionAccepted, false, "ClusterNotFound", "there is no FunCacheCluster %s in this namespace", g.g.Spec.ClusterRef.Name)
 		g.finish(v1.StateInitializing)
@@ -160,6 +187,12 @@ func (p *pass) run(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := p.ask(ctx, admin); err != nil {
+		return 0, err
+	}
+	if err := p.keepData(ctx); err != nil {
+		return 0, err
+	}
 	cfg, err := p.configure(ctx)
 	if err != nil {
 		p.stop(v1.StateError, "ConfigurationInvalid", "%s", err)
@@ -180,7 +213,17 @@ func (p *pass) run(ctx context.Context) (time.Duration, error) {
 	if err := p.workloads(ctx, cfg); err != nil {
 		return 0, err
 	}
-	return p.observe(ctx, admin, cfg)
+	if err := p.hurry(ctx); err != nil {
+		return 0, err
+	}
+	if err := p.purge(ctx); err != nil {
+		return 0, err
+	}
+	again, err := p.observe(ctx, cfg)
+	if len(p.leaving) > len(p.gone) {
+		again = soon
+	}
+	return again, err
 }
 
 // stop ends this pass: what runs goes on as it is.
@@ -192,8 +235,10 @@ func (p *pass) stop(s v1.State, reason, format string, a ...any) {
 // publish writes the status, if it is different.
 func (p *pass) publish(ctx context.Context, old *v1.FunCacheCluster) error {
 	var errs []error
-	for _, g := range p.groups {
-		errs = append(errs, p.publishGroup(ctx, g))
+	for _, g := range append(p.groups, p.leaving...) {
+		if !slices.Contains(p.gone, g) {
+			errs = append(errs, p.publishGroup(ctx, g))
+		}
 	}
 	s := &p.c.Status
 	s.ObservedGeneration = p.c.Generation
@@ -400,12 +445,21 @@ func (p *pass) podMonitor(ctx context.Context) error {
 		}
 	}
 	m.SetLabels(l)
+	proxies := map[string]any{"port": "admin", "path": "/metrics", "authorization": map[string]any{
+		"credentials": map[string]any{"name": p.c.Name + "-admin", "key": "read-token"}}}
+	if p.c.Spec.Admin.TLS {
+		// Pods are asked by their address, which is in no certificate.
+		t := map[string]any{"insecureSkipVerify": true}
+		if n := p.names(); p.c.Spec.TLS.Mode == v1.TLSAuto && p.c.Spec.TLS.IssuerRef == nil && len(n) > 0 {
+			t = map[string]any{"serverName": n[0], "ca": map[string]any{"secret": map[string]any{"name": p.tlsSecret(), "key": "ca.crt"}}}
+		}
+		proxies["scheme"], proxies["tlsConfig"] = "https", t
+	}
 	m.Object["spec"] = map[string]any{
 		"selector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "funcache", "app.kubernetes.io/instance": p.c.Name}},
 		"podMetricsEndpoints": []any{
 			// Texts of queries and names of users are there, so with the token.
-			map[string]any{"port": "admin", "path": "/metrics", "authorization": map[string]any{
-				"credentials": map[string]any{"name": p.c.Name + "-admin", "key": "read-token"}}},
+			proxies,
 			map[string]any{"port": "node-metrics", "path": "/metrics"},
 		},
 	}

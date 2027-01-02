@@ -71,9 +71,9 @@ spec:
               backend:
                 properties:
                   hosts:
-                    description: Where the database is, as host:port. Everything that
-                      the proxies can reach. The port can be left out if it is the
-                      usual one.
+                    description: |-
+                      Where the database is, as host:port. Everything that the proxies can reach. The port can be left out if it is the usual one.
+                      With monitor, a name that leads to several addresses, such as a headless Service, stands for all servers behind it.
                     items:
                       maxLength: 300
                       pattern: ^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$
@@ -172,6 +172,15 @@ spec:
                   More settings of FunCache for this group, in TOML, as they would be below [[group]]. Settings that belong to the operator
                   are refused.
                 type: string
+              deletionPolicy:
+                default: Delete
+                description: |-
+                  What happens to rules, limits and usage in FoundationDB when the group is deleted. With Retain, a later group with the same
+                  name has them again.
+                enum:
+                - Retain
+                - Delete
+                type: string
               expose:
                 default: {}
                 properties:
@@ -245,6 +254,14 @@ spec:
                       databaseTimeout:
                         description: The longest run time of a query on the database.
                         type: string
+                      databaseTrial:
+                        description: Only count what the limits of the database would
+                          do.
+                        type: boolean
+                      databaseWait:
+                        description: How long queries wait for one of the limits of
+                          the database before they fail. 10s if empty.
+                        type: string
                       localSize:
                         anyOf:
                         - type: integer
@@ -252,6 +269,11 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       maxConnections:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      requestUnits:
+                        description: What the cache does, in request units per second.
                         format: int64
                         minimum: 1
                         type: integer
@@ -278,6 +300,14 @@ spec:
                       databaseTimeout:
                         description: The longest run time of a query on the database.
                         type: string
+                      databaseTrial:
+                        description: Only count what the limits of the database would
+                          do.
+                        type: boolean
+                      databaseWait:
+                        description: How long queries wait for one of the limits of
+                          the database before they fail. 10s if empty.
+                        type: string
                       localSize:
                         anyOf:
                         - type: integer
@@ -285,6 +315,11 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       maxConnections:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      requestUnits:
+                        description: What the cache does, in request units per second.
                         format: int64
                         minimum: 1
                         type: integer

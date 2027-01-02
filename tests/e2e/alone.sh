@@ -8,7 +8,7 @@ stringData: {host: mysql.db.svc, port: "3306"}
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
-spec: {image: "ghcr.io/percona-lab/funcache:main-cbc06685aca5", proxy: {localCache: 64Mi, maxConnections: 200}}
+spec: {image: "ghcr.io/percona-lab/funcache:27.1.2", proxy: {localCache: 64Mi, maxConnections: 200}}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheServerGroup

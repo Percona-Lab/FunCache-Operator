@@ -1,0 +1,10 @@
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheRules
+metadata: {name: orders}
+spec:
+  serverGroupRef: {name: orders}
+  tables: [{name: shop.item, ttl: 60s}]
+  queries:
+  - {sql: "SELECT COUNT(*) + 17 FROM item WHERE k > ?", database: shop, ttl: 2m}
+  - {sql: "SELECT SLEEP(?) + 99", database: shop, blocked: true, message: "use the report server"}
+  userLimits: [{name: "*", maxConnections: 300}]

@@ -4,12 +4,15 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -27,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	v1 "github.com/percona-lab/funcache-operator/api/v1alpha1"
+	"github.com/percona-lab/funcache-operator/internal/funcache"
 )
 
 // A real API server, without anything that runs pods. The tests call the controller themselves, so each step is known.
@@ -48,7 +52,7 @@ func TestMain(m *testing.M) {
 	if k8s, err = client.New(cfg, client.Options{Scheme: s}); err != nil {
 		panic(err)
 	}
-	rec = &Reconciler{Client: k8s, Live: k8s, Scheme: s, Events: events.NewFakeRecorder(1000)}
+	rec = &Reconciler{Client: k8s, Live: k8s, Scheme: s, Events: events.NewFakeRecorder(1000), states: fakes}
 	code := m.Run()
 	_ = env.Stop()
 	os.Exit(code)
@@ -183,15 +187,12 @@ func TestTierWithFoundationDB(tt *testing.T) {
 	if len(f.GetOwnerReferences()) != 0 {
 		t.Fatal("with Retain, the data of FoundationDB stays when the cluster is deleted")
 	}
-	t.missing("cache-node", &appsv1.StatefulSet{})
-	t.must(t.create("{apiVersion: v1, kind: ConfigMap, metadata: {name: cache-fdb-config}, data: {cluster-file: 'a:b@c:4501'}}"))
-	t.run()
 	s := get(t, "cache-node", &appsv1.StatefulSet{})
-	if *s.Spec.Replicas != 3 || *s.Spec.Template.Spec.TerminationGracePeriodSeconds != 35+15 || s.Spec.MinReadySeconds != 35 {
+	if *s.Spec.Replicas != 3 || *s.Spec.Template.Spec.TerminationGracePeriodSeconds != 35+15 {
 		t.Fatal(s.Spec)
 	}
 	m := get(t, "cache-config", &corev1.ConfigMap{}).Data
-	t.has(m["cache-node-2.toml"], "cache-node-2.cache-node.tier.svc:3390", "4294967296", "tier.cache")
+	t.has(m["node.toml"], "4294967296", "tier.cache", "ready_wait = '70000ms'")
 	t.has(t.toml(), "state_dir", "tier.cache")
 	get(t, "cache-node", &networkingv1.NetworkPolicy{})
 	get(t, "cache-fdb", &networkingv1.NetworkPolicy{})
@@ -246,6 +247,14 @@ func TestOneBadGroupDoesNotTouchOthers(tt *testing.T) {
 	get(t, "blog-cache-reads", &corev1.Service{})
 	proxy := get(t, "cache-proxy", &appsv1.Deployment{})
 	hash := proxy.Spec.Template.Annotations[hashAnnotation]
+
+	// Nobody is replaced for a new group either, as long as FunCache does not ask for it.
+	t.must(t.create(strings.Replace(shop, "name: shop", "name: more", 1)))
+	t.run()
+	t.has(t.toml(), "'more'")
+	if get(t, "cache-proxy", &appsv1.Deployment{}).Spec.Template.Annotations[hashAnnotation] != hash {
+		t.Fatal("a new group replaces the proxies")
+	}
 
 	// A new password reaches the files and restarts nobody.
 	s := get(t, "blog", &corev1.Secret{})
@@ -409,4 +418,277 @@ func TestReplacingAMember(tt *testing.T) {
 		t.Fatal(r)
 	}
 	t.condition(t.cluster().Status.Conditions, "FoundationDBReady", "True", "Ready")
+}
+
+// What the proxies would say. Without an entry they use what they were given.
+var said = map[string]*funcache.State{}
+var given = map[string]funcache.Table{}
+
+var fakes = Asker{
+	Proxy: func(_ context.Context, _ *funcache.Admin, ip string) (*funcache.State, error) {
+		if s := said[ip]; s != nil {
+			return s, nil
+		}
+		return nil, errors.New("no answer")
+	},
+	Node: func(context.Context, *funcache.Admin, string) (*funcache.State, error) {
+		return nil, errors.New("no answer")
+	},
+	SetRules: func(_ context.Context, _ *funcache.Admin, ip, group, owner string, rules funcache.Table, takeOver bool) ([]string, error) {
+		if t, _ := rules["tables"].(funcache.Table); t["taken"] != nil && !takeOver {
+			return nil, &funcache.Conflict{Rules: []string{"tables/taken"}, Why: "no"}
+		}
+		given[ip+" "+group+" "+owner] = rules
+		return []string{"id"}, nil
+	},
+}
+
+// proxy makes a pod that is ready.
+func (t *test) proxy(name, ip string) {
+	t.Helper()
+	t.must(t.create("{apiVersion: v1, kind: Pod, metadata: {name: " + name + ", labels: {app.kubernetes.io/name: funcache, app.kubernetes.io/instance: cache, app.kubernetes.io/component: proxy}}, spec: {containers: [{name: a, image: b}]}}"))
+	p := get(t, name, &corev1.Pod{})
+	p.Status.PodIP = ip
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	t.must(k8s.Status().Update(ctx, p))
+}
+
+// reports sets what a proxy says: that it uses the present file, or why not.
+func (t *test) reports(ip, problem string, groups ...string) *funcache.State {
+	s := &funcache.State{Version: "27.1.2"}
+	s.Config.Seen = "sha256:" + hashOf([]byte(t.toml()))
+	if problem == "" {
+		s.Config.Applied = s.Config.Seen
+	} else {
+		s.Config.Error = &problem
+	}
+	for _, g := range groups {
+		s.ServerGroups = append(s.ServerGroups, funcache.GroupState{Name: g, Primary: ptr("db1:3306")})
+	}
+	said[ip] = s
+	return s
+}
+
+// scaled says that all proxies of the Deployment are there.
+func (t *test) scaled() {
+	t.Helper()
+	d := get(t, "cache-proxy", &appsv1.Deployment{})
+	n := *d.Spec.Replicas
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: n, ReadyReplicas: n, AvailableReplicas: n, UpdatedReplicas: n}
+	t.must(k8s.Status().Update(ctx, d))
+}
+
+func (t *test) marker() string {
+	return get(t, "cache-proxy", &appsv1.Deployment{}).Spec.Template.Annotations[hashAnnotation]
+}
+
+func TestSettingsAreAppliedWhileProxiesRun(tt *testing.T) {
+	t := start(tt, "applied")
+	t.must(t.create(standalone))
+	t.must(t.create(shop))
+	t.must(t.create(strings.Replace(shop, "name: shop", "name: blog", 1)))
+	t.run()
+	t.scaled()
+	t.proxy("p1", "10.9.0.1")
+	t.reports("10.9.0.1", "", "shop", "blog")
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Applied", "True", "Applied")
+	if s := t.cluster().Status; s.State != v1.StateReady || s.Version != "27.1.2" || t.group("shop").Status.Primary != "db1:3306" {
+		t.Fatal(s)
+	}
+	files := get(t, "p1", &corev1.Pod{}).Annotations[filesAnnotation]
+	marker := t.marker()
+
+	// A change: only its group waits for the proxies, and the kubelet hears of it.
+	g := t.group("shop")
+	g.Spec.Backend.Hosts = []string{"db2"}
+	t.must(k8s.Update(ctx, g))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Applied", "False", "Applying")
+	t.condition(t.group("blog").Status.Conditions, "Applied", "True", "Applied")
+	if t.group("shop").Status.State != v1.StateUpdating || t.cluster().Status.State != v1.StateReady || get(t, "p1", &corev1.Pod{}).Annotations[filesAnnotation] == files {
+		t.Fatal(t.group("shop").Status, t.cluster().Status)
+	}
+	t.reports("10.9.0.1", "", "shop", "blog")
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Applied", "True", "Applied")
+	if t.marker() != marker {
+		t.Fatal("the proxies were replaced")
+	}
+
+	// FunCache refuses what one group wants: that group goes back, and another one can still change.
+	g = t.group("shop")
+	g.Spec.Configuration = "colour = 5"
+	t.must(k8s.Update(ctx, g))
+	t.run()
+	t.has(t.toml(), "colour")
+	t.reports("10.9.0.1", "unknown field `colour`", "shop", "blog")
+	g = t.group("blog")
+	g.Spec.Backend.Hosts = []string{"db3"}
+	t.must(k8s.Update(ctx, g))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "False", "Refused")
+	t.has(t.toml(), "db2:3306", "db3:3306")
+	if strings.Contains(t.toml(), "colour") {
+		t.Fatal(t.toml())
+	}
+	t.reports("10.9.0.1", "", "shop", "blog")
+	for range 2 {
+		t.run()
+		if strings.Contains(t.toml(), "colour") {
+			t.Fatal("tried again")
+		}
+	}
+	t.has(t.group("shop").Status.Message, "colour", "from before")
+	t.condition(t.group("blog").Status.Conditions, "Ready", "True", "Ready")
+	g = t.group("shop")
+	g.Spec.Configuration = ""
+	t.must(k8s.Update(ctx, g))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Accepted", "True", "Accepted")
+
+	// The same for the settings of the cluster.
+	t.reports("10.9.0.1", "", "shop", "blog")
+	t.run()
+	c := t.cluster()
+	c.Spec.Configuration = "colour = 6"
+	t.must(k8s.Update(ctx, c))
+	t.run()
+	t.reports("10.9.0.1", "unknown field", "shop", "blog")
+	t.run()
+	t.condition(t.cluster().Status.Conditions, "Ready", "False", "ConfigurationRefused")
+	if strings.Contains(t.toml(), "colour") {
+		t.Fatal(t.toml())
+	}
+
+	// Some settings need new proxies, once.
+	c = t.cluster()
+	c.Spec.Configuration = "threads = 2"
+	t.must(k8s.Update(ctx, c))
+	t.run()
+	t.reports("10.9.0.1", "", "shop", "blog").Config.RestartNeeded = []string{"threads"}
+	t.run()
+	if t.marker() == marker {
+		t.Fatal("the proxies were not replaced")
+	}
+	marker = t.marker()
+	t.run()
+	if t.marker() != marker {
+		t.Fatal("replaced twice")
+	}
+
+	// Problems keep their code.
+	t.scaled()
+	s := t.reports("10.9.0.1", "", "shop", "blog")
+	s.Problems = []funcache.Problem{{Code: "MemoryShort", Severity: "warning", Message: "close"}, {Code: "NoPrimary", Severity: "error", ServerGroup: ptr("shop"), Message: "none"}}
+	t.must(t.create("{apiVersion: v1, kind: Secret, metadata: {name: mon}, stringData: {username: m, password: p}}"))
+	g = t.group("shop")
+	g.Spec.Monitor = &v1.AccountSpec{CredentialsSecretRef: v1.CredentialsRef{Name: "mon"}}
+	t.must(k8s.Update(ctx, g))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "BackendReachable", "False", "NoPrimary")
+	t.condition(t.cluster().Status.Conditions, "Healthy", "False", "MemoryShort")
+	t.condition(t.cluster().Status.Conditions, "Ready", "True", "Ready")
+}
+
+func TestDataOfAGroupGoesWithIt(tt *testing.T) {
+	t := start(tt, "purge")
+	t.must(t.create("{kind: FunCacheCluster, metadata: {name: cache}, spec: {image: 'x:1', foundationdb: {clusterFileFrom: {secretKeyRef: {name: f, key: f}}}}}"))
+	t.must(t.create(shop))
+	t.must(t.create(strings.Replace(shop, "metadata: {name: shop}, spec: {", "metadata: {name: kept}, spec: {deletionPolicy: Retain, ", 1)))
+	t.run()
+	t.proxy("p1", "10.9.1.1")
+	t.reports("10.9.1.1", "", "shop", "kept")
+	t.must(k8s.Delete(ctx, t.group("kept")))
+	t.missing("kept", &v1.FunCacheServerGroup{})
+	t.must(k8s.Delete(ctx, t.group("shop")))
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Ready", "False", "Draining")
+	t.missing("shop-cache", &corev1.Service{})
+	if strings.Contains(t.toml(), "'shop'") {
+		t.Fatal(t.toml())
+	}
+	t.missing("cache-purge-shop", &batchv1.Job{})
+	t.reports("10.9.1.1", "")
+	t.run()
+	j := get(t, "cache-purge-shop", &batchv1.Job{})
+	t.has(strings.Join(j.Spec.Template.Spec.Containers[0].Args, " "), "-g shop purge", "--prefix purge.cache")
+	t.run()
+	t.condition(t.group("shop").Status.Conditions, "Ready", "False", "RemovingData")
+	now := metav1.Now()
+	j.Status = batchv1.JobStatus{StartTime: &now, CompletionTime: &now, Succeeded: 1, Conditions: []batchv1.JobCondition{
+		{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue}, {Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	t.must(k8s.Status().Update(ctx, j))
+	t.run()
+	t.missing("shop", &v1.FunCacheServerGroup{})
+
+	// Without its cluster, a group just goes.
+	t.must(t.create(shop))
+	t.run()
+	t.must(k8s.Delete(ctx, t.cluster()))
+	t.must(k8s.Delete(ctx, t.group("shop")))
+	t.run()
+	t.missing("shop", &v1.FunCacheServerGroup{})
+}
+
+func TestRules(tt *testing.T) {
+	t := start(tt, "rules")
+	r := &RulesReconciler{rec}
+	sync := func() {
+		t.Helper()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: t.ns, Name: "r"}})
+		t.must(err)
+	}
+	rules := func() *v1.FunCacheRules { return get(t, "r", &v1.FunCacheRules{}) }
+	t.must(t.create(`{kind: FunCacheRules, metadata: {name: r}, spec: {serverGroupRef: {name: shop}, tables: [{name: taken, ttl: 30s}],
+		queries: [{sql: 'select ?', database: d, ttl: 1m, databaseRunning: 2}], users: [{name: u, inTransaction: UntilWrite}], userLimits: [{name: '*', maxConnections: 5, databaseTimeout: 2s}]}}`))
+	sync()
+	t.condition(rules().Status.Conditions, "Ready", "False", "ServerGroupNotFound")
+	t.must(t.create(standalone))
+	t.must(t.create(shop))
+	t.run()
+	sync()
+	t.condition(rules().Status.Conditions, "Ready", "False", "WaitingForProxies")
+	for _, p := range []string{"1", "2"} {
+		t.proxy("p"+p, "10.9.2."+p)
+		t.reports("10.9.2."+p, "", "shop")
+	}
+	sync()
+	t.condition(rules().Status.Conditions, "Ready", "False", "Conflict")
+	x := rules()
+	x.Spec.TakeOver = true
+	t.must(k8s.Update(ctx, x))
+	sync()
+	t.condition(rules().Status.Conditions, "Ready", "True", "Synced")
+	if x := rules().Status.QueryIDs; len(x) != 1 || x[0] != "id" {
+		t.Fatal(x)
+	}
+	// Each proxy on its own needs them.
+	for _, p := range []string{"1", "2"} {
+		b, _ := json.Marshal(given["10.9.2."+p+" shop k8s:rules/r"])
+		want := `{"queries":[{"database":"d","database_running":2,"sql":"select ?","ttl":"60000ms"}],"tables":{"taken":{"ttl":"30000ms"}},` +
+			`"user_quotas":{"*":{"database_timeout":"2000ms","max_connections":5}},"users":{"u":{"in_transaction":"until_write"}}}`
+		if string(b) != want {
+			t.Fatalf("%s\n%s", b, want)
+		}
+	}
+	t.must(k8s.Delete(ctx, rules()))
+	rules()
+	sync()
+	t.missing("r", &v1.FunCacheRules{})
+	if len(given["10.9.2.1 shop k8s:rules/r"]) != 0 {
+		t.Fatal("the rules stay in FunCache")
+	}
+	for y, want := range map[string]string{
+		"queries: [{ttl: 1s}]":                                  "one of sql and id",
+		"queries: [{sql: a, message: m}]":                       "for blocked queries",
+		"queries: [{sql: a, databaseWait: 1s}]":                 "needs databaseRunning",
+		"tables: [{name: a, ttl: 1s}, {name: a, ttl: 2s}]":      "Duplicate",
+		"queries: [{sql: a, blocked: true, message: 'use v2'}]": "",
+	} {
+		err := t.create("{kind: FunCacheRules, metadata: {name: v}, spec: {serverGroupRef: {name: shop}, " + y + "}}")
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Error(y, err)
+		}
+	}
 }

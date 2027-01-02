@@ -1,0 +1,21 @@
+# What may be cached for a group and for how long, and what users and queries may do. Rules that people set live stay beside these.
+apiVersion: funcache.fundataworks.com/v1alpha1
+kind: FunCacheRules
+metadata:
+  name: shop
+spec:
+  serverGroupRef: {name: shop}
+  tables:
+  - {name: shop.products, ttl: 30s}
+  - {name: shop.prices, ttl: 5s, hard: true}       # also for comments and rules for queries
+  queries:
+  - sql: "SELECT id, name, price FROM products WHERE featured = ? ORDER BY name"
+    database: shop
+    ttl: 2m
+  - sql: "SELECT * FROM orders WHERE note LIKE ?"
+    database: shop
+    databaseRunning: 2                              # at the same time; others wait
+    databaseTimeout: 30s
+  userLimits:
+  - {name: "*", maxConnections: 200}
+  - {name: reports, databaseRunning: 2}

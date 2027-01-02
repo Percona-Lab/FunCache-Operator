@@ -3,6 +3,11 @@
 package funcache
 
 import (
+	"encoding/pem"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -48,13 +53,34 @@ func TestHosts(t *testing.T) {
 	}
 }
 
-func TestStatusOfOneAndSeveralGroups(t *testing.T) {
-	one, err := parseStatus([]byte(`{"server_group":"a","version":"1","backend":{"address":"x:1","problem":null}}`))
-	if err != nil || len(one) != 1 || one[0].ServerGroup != "a" || *one[0].Backend.Address != "x:1" || one[0].Backend.Problem != nil {
-		t.Error(one, err)
+// The admin interface with TLS: a token only goes to who has the certificate that we know, or one that our authority signed.
+func TestWhoGetsTheToken(t *testing.T) {
+	asked := 0
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if r.Header.Get("Authorization") != "Bearer r" {
+			w.WriteHeader(401)
+		}
+		_, _ = w.Write([]byte(`{"version":"1","config":{"applied":"sha256:a","restart_needed":[]},"problems":[{"code":"NoPrimary","severity":"error","server_group":"g"}]}`))
+	}))
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", AdminPort))
+	if err != nil {
+		t.Skip(err)
 	}
-	two, err := parseStatus([]byte(`{"server_groups":[{"server_group":"a"},{"server_group":"b"}]}`))
-	if err != nil || len(two) != 2 || two[1].ServerGroup != "b" {
-		t.Error(two, err)
+	srv.Listener = l
+	srv.StartTLS()
+	defer srv.Close()
+	good := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	s, err := NewAdmin("r", "w", good, nil).Proxy(t.Context(), "127.0.0.1")
+	if err != nil || s.Version != "1" || !s.Problems[0].Error() {
+		t.Fatal(s, err)
+	}
+	// Between two certificates, the authority decides.
+	if _, err := NewAdmin("r", "w", []byte{}, good).Proxy(t.Context(), "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	asked = 0
+	if _, err := NewAdmin("r", "w", []byte{}, nil).Proxy(t.Context(), "127.0.0.1"); err == nil || asked != 0 {
+		t.Fatal("a stranger got the token")
 	}
 }

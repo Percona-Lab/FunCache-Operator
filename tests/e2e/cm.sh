@@ -19,7 +19,7 @@ spec:
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
-spec: {image: "ghcr.io/percona-lab/funcache:main-cbc06685aca5", proxy: {size: 1, localCache: 64Mi, maxConnections: 200}, tls: {issuerRef: {name: self}}}
+spec: {image: "ghcr.io/percona-lab/funcache:27.1.2", admin: {tls: true}, proxy: {size: 3, localCache: 64Mi, maxConnections: 200}, tls: {issuerRef: {name: self}}}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheServerGroup
@@ -32,3 +32,5 @@ for i in $(seq 10); do kubectl -n cm apply -f - <<< '{"apiVersion":"cert-manager
 for i in $(seq 35); do [ "$(kubectl -n cm get fcc cache -o jsonpath='{.status.state}')" = ready ] && break; sleep 1; done
 kubectl -n cm get fcc,fcg,certificate,podmonitor -o wide
 kubectl -n cm exec deploy/mongo -- mongosh --quiet "mongodb://docs-cache:27017/shop?tls=true&tlsAllowInvalidCertificates=true&directConnection=true" --eval 'db.a.insertOne({x:5}); print("mongodb through the tier:", db.a.findOne().x)' 2>&1 | tail -3
+kubectl -n cm get podmonitor cache -o jsonpath='{.spec.podMetricsEndpoints[0]}{"\n"}'
+kubectl -n cm exec deploy/mongo -- mongosh --quiet "mongodb://docs-cache:27017/shop?tls=true&tlsAllowInvalidCertificates=true&loadBalanced=true" --eval 'for (let i=0;i<3000;i++) ; db.b.insertMany([...Array(3000).keys()].map(i=>({i,x:"y".repeat(500)}))); let n=0; for (let r=0;r<20;r++) n+=db.b.find().batchSize(100).toArray().length; print("60000 expected:", n)' 2>&1 | tail -2

@@ -28,6 +28,8 @@ type group struct {
 	now    []metav1.Condition
 	// Part of the configuration, now or from before.
 	in bool
+	// The proxies have had these settings before.
+	applied bool
 }
 
 func (g *group) say(kind string, ok bool, reason, format string, a ...any) {
@@ -62,7 +64,7 @@ func (p *pass) publishGroup(ctx context.Context, g *group) error {
 	keep := []string{}
 	if len(g.now) == 0 {
 		// This pass did not come that far.
-		keep = []string{v1.ConditionReady, v1.ConditionAccepted, v1.ConditionBackendReachable, v1.ConditionChangesFollowed}
+		keep = []string{v1.ConditionReady, v1.ConditionAccepted, v1.ConditionApplied, v1.ConditionBackendReachable, v1.ConditionChangesFollowed}
 	}
 	s.Conditions = merge(s.Conditions, g.now, g.g.Generation, keep...)
 	g.old.ResourceVersion = g.g.ResourceVersion
@@ -126,13 +128,99 @@ func (p *pass) assign(ctx context.Context) error {
 
 // config is what the pods get.
 type config struct {
-	proxy string
-	// Changes when pods have to be replaced.
-	proxyHash, nodeHash string
-	groups              int
+	// SHA-256 of the file of the proxies.
+	proxyHash string
+	// Changes when cache nodes have to be replaced.
+	nodeHash string
+	groups   int
 }
 
-const lastGood = "groups.json"
+const (
+	proxyFile = "proxy.toml"
+	keptFile  = "groups.json"
+)
+
+// kept is what the operator remembers of the configuration. Settings by the name of their group; "" has what is common to all.
+type kept struct {
+	// What is in the file now, and what the proxies have used.
+	Now     map[string]funcache.Table `json:"now"`
+	Applied map[string]funcache.Table `json:"applied"`
+	// What FunCache did not take.
+	Refused map[string]refused `json:"refused,omitempty"`
+}
+type refused struct {
+	Hash string `json:"hash"`
+	Why  string `json:"why"`
+}
+
+func hashOf(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func tableHash(t funcache.Table) string {
+	if t == nil {
+		return ""
+	}
+	b, _ := json.Marshal(t)
+	return hashOf(b)
+}
+
+// learn from the proxies what became of the file with this hash. They take all of it or nothing, so what one group has wrong
+// has to go, or no other group could change any more, and a proxy that starts would end again.
+func (k *kept) learn(hash string, proxies []*answer) {
+	why := ""
+	for _, a := range proxies {
+		c := &a.state.Config
+		if c.Applied == "sha256:"+hash {
+			k.Applied = k.Now
+			return
+		}
+		if c.Seen == "sha256:"+hash && c.Error != nil {
+			why = *c.Error
+		}
+	}
+	if why == "" || len(k.Applied) == 0 {
+		return
+	}
+	var all, named []string
+	for _, n := range slices.Sorted(maps.Keys(k.Now)) {
+		if tableHash(k.Now[n]) == tableHash(k.Applied[n]) {
+			continue
+		}
+		all = append(all, n)
+		if n != "" && (strings.Contains(why, "group "+n+":") || strings.Contains(why, "group "+n+".")) {
+			named = append(named, n)
+		}
+	}
+	// It does not always say which one it is. Then it is one of those that have changed.
+	if len(named) > 0 {
+		all = named
+	}
+	for _, n := range all {
+		k.Refused[n] = refused{tableHash(k.Now[n]), why}
+	}
+}
+
+// pick gives the new settings, or those from before if FunCache has refused exactly these.
+func (k *kept) pick(name string, t funcache.Table) (funcache.Table, string) {
+	r, ok := k.Refused[name]
+	if ok && r.Hash == tableHash(t) {
+		return k.Applied[name], r.Why
+	}
+	delete(k.Refused, name)
+	return t, ""
+}
+
+// same through JSON, so that what was kept from before looks the same as what is new.
+func same(t funcache.Table) (funcache.Table, error) {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	var out funcache.Table
+	return out, json.Unmarshal(b, &out)
+}
 
 // configure writes the configuration. A mistake in one group leaves that group as it was, and does not touch the others.
 func (p *pass) configure(ctx context.Context) (*config, error) {
@@ -146,73 +234,91 @@ func (p *pass) configure(ctx context.Context) (*config, error) {
 	if err := client.IgnoreNotFound(p.Live.Get(ctx, p.key(p.c.Name+"-files"), oldFiles)); err != nil {
 		return nil, err
 	}
-	before := map[string]funcache.Table{}
-	_ = json.Unmarshal([]byte(oldConfig.Data[lastGood]), &before)
-	files, tables, good := map[string][]byte{}, []funcache.Table{}, map[string]funcache.Table{}
-	restart := sha256.New()
+	k := kept{}
+	_ = json.Unmarshal([]byte(oldConfig.Data[keptFile]), &k)
+	if k.Refused == nil {
+		k.Refused = map[string]refused{}
+	}
+	if b := oldFiles.Data[proxyFile]; b != nil {
+		k.learn(hashOf(b), p.proxyStates())
+	}
+	common, err := funcache.Proxy(p.c)
+	if err != nil {
+		return nil, err
+	}
+	if common, err = same(common); err != nil {
+		return nil, err
+	}
+	common, p.refused = k.pick("", common)
+	files, tables, now := map[string][]byte{}, []funcache.Table{}, map[string]funcache.Table{"": common}
 	slices.SortFunc(p.groups, func(a, b *group) int { return strings.Compare(a.g.Name, b.g.Name) })
 	for _, g := range p.groups {
 		name := g.g.Name
+		const before = "; the proxies go on with the settings from before"
 		t, f, err := p.render(ctx, g)
+		if err == nil {
+			t, err = same(t)
+		}
+		old := false
 		if err != nil {
 			g.say(v1.ConditionAccepted, false, "ConfigurationInvalid", "%s", err)
-			if t = before[name]; t == nil {
-				continue
-			}
-			g.now[len(g.now)-1].Message += "; the proxies go on with the settings from before"
+			t, old = k.Now[name], true
+		} else if x, why := k.pick(name, t); why != "" {
+			g.say(v1.ConditionAccepted, false, "Refused", "FunCache does not take it: %s", why)
+			t, old = x, true
+		} else {
+			g.say(v1.ConditionAccepted, true, "Accepted", "part of the configuration")
+		}
+		if t == nil {
+			continue
+		}
+		if old {
+			g.now[len(g.now)-1].Message += before
 			f = map[string][]byte{}
 			for k, v := range oldFiles.Data {
 				if strings.HasPrefix(k, name+".") {
 					f[k] = v
 				}
 			}
-		} else {
-			g.say(v1.ConditionAccepted, true, "Accepted", "part of the configuration")
 		}
-		g.in = true
-		// Through JSON, so that what was kept from before looks the same as what is new.
-		b, err := json.Marshal(t)
+		g.in, g.applied = true, tableHash(k.Applied[name]) == tableHash(t)
+		now[name] = t
+		maps.Copy(files, f)
+		x, err := same(t)
 		if err != nil {
 			return nil, err
 		}
-		var same funcache.Table
-		if err := json.Unmarshal(b, &same); err != nil {
-			return nil, err
-		}
-		tables, good[name] = append(tables, whole(same).(funcache.Table)), same
-		maps.Copy(files, f)
-		// Passwords are read again by FunCache, this is not.
-		restart.Write(f[funcache.FileKey(name, funcache.CA)])
+		tables = append(tables, whole(x).(funcache.Table))
 	}
-	out := &config{groups: len(tables)}
-	var err error
-	if out.proxy, err = funcache.Proxy(p.c, tables); err != nil {
+	for n := range k.Refused {
+		if n != "" && !slices.ContainsFunc(p.groups, func(g *group) bool { return g.g.Name == n }) {
+			delete(k.Refused, n)
+		}
+	}
+	k.Now = now
+	x, err := same(common)
+	if err != nil {
 		return nil, err
 	}
-	restart.Write([]byte(out.proxy))
-	out.proxyHash = hex.EncodeToString(restart.Sum(nil))[:16]
-
-	data := map[string]string{"proxy.toml": out.proxy}
-	if b, err := json.Marshal(good); err == nil {
-		data[lastGood] = string(b)
+	text, err := funcache.Text(whole(x).(funcache.Table), tables)
+	if err != nil {
+		return nil, err
+	}
+	out := &config{groups: len(tables), proxyHash: hashOf([]byte(text))}
+	// Together with the files that it names, so that they change in the same moment. The copy in the ConfigMap is for people.
+	files[proxyFile] = []byte(text)
+	data := map[string]string{proxyFile: text}
+	if b, err := json.Marshal(k); err == nil {
+		data[keptFile] = string(b)
 	}
 	if n := p.c.Spec.CacheNodes; n != nil && p.c.Spec.FoundationDB != nil {
 		if n.Memory.Value() < 64<<20 {
 			return nil, fmt.Errorf("cacheNodes.memory: at least 64Mi")
 		}
-		for i := range p.nodes() {
-			pod := fmt.Sprintf("%s-%d", p.nodeName(), i)
-			if data[pod+".toml"], err = funcache.Node(p.c, pod+"."+p.nodeName()+"."+p.c.Namespace+".svc", p.leaveTime()); err != nil {
-				return nil, err
-			}
-		}
-		// Of all nodes: another number of them is no reason to restart any.
-		common, err := funcache.Node(p.c, "", p.leaveTime())
-		if err != nil {
+		if data["node.toml"], err = funcache.Node(p.c, p.leaveTime()); err != nil {
 			return nil, err
 		}
-		h := sha256.Sum256([]byte(common))
-		out.nodeHash = hex.EncodeToString(h[:])[:16]
+		out.nodeHash = hashOf([]byte(data["node.toml"]))[:16]
 	}
 	if err := p.apply(ctx, &corev1.Secret{ObjectMeta: p.meta(p.c.Name+"-files", ""), Data: files}, p.c); err != nil {
 		return nil, err
@@ -391,70 +497,107 @@ func (p *pass) services(ctx context.Context) error {
 }
 
 // judge tells each group what the proxies say about it.
-func (p *pass) judge(all map[string][]funcache.Status, serving bool) {
+func (p *pass) judge(cfg *config, serving bool) {
+	proxies := p.proxyStates()
 	for _, g := range p.groups {
 		if c := meta.FindStatusCondition(g.now, v1.ConditionAccepted); c == nil || c.Status == metav1.ConditionFalse && !g.in {
 			g.finish(v1.StateError)
 			continue
 		}
 		if !serving {
-			g.say("Served", false, "WaitingForProxies", "no proxy has the group yet")
+			g.say(v1.ConditionApplied, false, "WaitingForProxies", "no proxy is ready")
 			g.finish(v1.StateInitializing)
-			g.now = slices.DeleteFunc(g.now, func(c metav1.Condition) bool { return c.Type == "Served" })
 			continue
 		}
-		asked, seen, problem, changes := 0, false, "", ""
-		for pod, groups := range all {
-			for _, s := range groups {
-				if s.ServerGroup != g.g.Name {
+		if len(proxies) == 0 {
+			g.unknown(v1.ConditionApplied, "ProxyDoesNotAnswer", "no proxy could be asked")
+			g.unknown(v1.ConditionBackendReachable, "ProxyDoesNotAnswer", "no proxy could be asked")
+			g.finish(v1.StateError)
+			continue
+		}
+		have, starting := 0, false
+		var problems []string
+		first := map[string]*funcache.Problem{}
+		for _, a := range proxies {
+			if g.applied || a.state.Config.Applied == "sha256:"+cfg.proxyHash {
+				have++
+			}
+			for _, s := range a.state.ServerGroups {
+				if s.Name != g.g.Name {
 					continue
 				}
-				asked++
-				if s.Backend.Problem != nil && *s.Backend.Problem != "" {
-					problem = pod + ": " + *s.Backend.Problem
+				if s.Primary != nil {
+					g.g.Status.Primary = *s.Primary
 				}
-				if s.Backend.Address != nil {
-					g.g.Status.Primary = *s.Backend.Address
+				starting = starting || s.Changes.Enabled && !s.Changes.Followed
+			}
+			for i := range a.state.Problems {
+				x := &a.state.Problems[i]
+				if x.ServerGroup == nil || *x.ServerGroup != g.g.Name {
+					continue
 				}
-				for _, x := range s.Servers {
-					seen = seen || x.Monitored
-					if x.Error != nil && len(s.Servers) == 1 && x.Monitored {
-						problem = fmt.Sprintf("%s: %s: %s", pod, x.Address, *x.Error)
+				// Proxies mostly see the same: say it once, the worst of each kind.
+				if old := first[x.Code]; old == nil || x.Error() && !old.Error() {
+					if old == nil {
+						problems = append(problems, x.Code)
 					}
+					first[x.Code] = x
 				}
-				if s.Invalidation.Enabled && !s.Invalidation.Working {
-					changes = or(changes, notYet)
-					if s.Invalidation.Problem != nil {
-						changes = pod + ": " + *s.Invalidation.Problem
-					}
+			}
+		}
+		if have == len(proxies) {
+			g.say(v1.ConditionApplied, true, "Applied", "all proxies use these settings")
+		} else {
+			g.say(v1.ConditionApplied, false, "Applying", "%d of %d proxies use the new settings", have, len(proxies))
+		}
+		note := ""
+		changes := func(c string) bool { return strings.HasPrefix(c, "Changes") }
+		backend, followed := (*funcache.Problem)(nil), (*funcache.Problem)(nil)
+		for _, code := range problems {
+			x := first[code]
+			switch {
+			case changes(code):
+				followed = x
+			case x.Error() || code == "MonitorLoginFailed":
+				if backend == nil || code == "MonitorLoginFailed" {
+					backend = x
 				}
+			default:
+				note = x.Message
 			}
 		}
 		switch {
-		case asked == 0:
-			g.unknown(v1.ConditionBackendReachable, "ProxyDoesNotAnswer", "no proxy could be asked")
-		case problem != "":
-			g.say(v1.ConditionBackendReachable, false, "BackendProblem", "%s", problem)
-		case !seen:
+		case backend != nil:
+			g.say(v1.ConditionBackendReachable, false, backend.Code, "%s", backend.Message)
+		case g.g.Spec.Monitor == nil && g.g.Spec.Protocol != v1.MongoDB:
 			g.unknown(v1.ConditionBackendReachable, "NotMonitored", "without monitor, FunCache finds out when an application connects")
+		case note != "":
+			g.say(v1.ConditionBackendReachable, true, "Degraded", "%s", note)
 		default:
 			g.say(v1.ConditionBackendReachable, true, "Reachable", "the proxies have a primary server")
 		}
-		if i := g.g.Spec.Invalidation; i != nil && i.Enabled && asked > 0 {
-			if changes == notYet {
-				g.say(v1.ConditionChangesFollowed, false, "Starting", "%s", changes)
-				g.finish(v1.StateInitializing)
-				continue
-			} else if changes != "" {
-				g.say(v1.ConditionChangesFollowed, false, "ChangesNotFollowed", "%s", changes)
-			} else {
+		waiting := v1.StateError
+		if i := g.g.Spec.Invalidation; i != nil && i.Enabled {
+			switch {
+			case followed != nil:
+				g.say(v1.ConditionChangesFollowed, false, followed.Code, "%s", followed.Message)
+			case starting:
+				g.say(v1.ConditionChangesFollowed, false, "Starting", "not followed yet")
+				if backend == nil {
+					waiting = v1.StateInitializing
+				}
+			default:
 				g.say(v1.ConditionChangesFollowed, true, "Followed", "results end when their data changes")
 			}
 		}
-		g.finish(v1.StateError)
+		if have < len(proxies) && waiting == v1.StateError {
+			waiting = v1.StateUpdating
+		}
+		g.finish(waiting)
+		if note != "" && g.g.Status.Message == "" {
+			g.g.Status.Message = short(note)
+		}
 	}
 }
-
-const notYet = "not followed yet"
 
 const soon, usual = 5 * time.Second, 30 * time.Second

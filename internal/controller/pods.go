@@ -4,8 +4,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -24,7 +22,12 @@ import (
 	"github.com/percona-lab/funcache-operator/internal/funcache"
 )
 
-const hashAnnotation = "funcache.fundataworks.com/configuration"
+const (
+	// On templates: another value replaces the pods.
+	hashAnnotation = "funcache.fundataworks.com/configuration"
+	// On pods: another value makes the kubelet look at Secrets at once, instead of within a minute or two.
+	filesAnnotation = "funcache.fundataworks.com/files"
+)
 
 func (p *pass) proxyName() string { return p.c.Name + "-proxy" }
 func (p *pass) nodeName() string  { return p.c.Name + "-node" }
@@ -49,9 +52,6 @@ func (p *pass) leaveTime() time.Duration {
 func seconds(d time.Duration) int32 { return int32(math.Ceil(d.Seconds())) }
 
 func (p *pass) workloads(ctx context.Context, cfg *config) error {
-	if wait, err := p.clusterFileMissing(ctx); wait || err != nil {
-		return err
-	}
 	if err := p.cacheNodes(ctx, cfg); err != nil {
 		return err
 	}
@@ -79,12 +79,16 @@ func (p *pass) cacheNodes(ctx context.Context, cfg *config) error {
 	leave := p.leaveTime()
 	memory := n.Memory.Value()
 	tpl, err := p.template("cache-node", &n.PodSettings, podParts{
-		args:  []string{"node", "-c", funcache.ConfigDir + "/$(POD_NAME).toml"},
+		args: []string{"node", "-c", funcache.ConfigDir + "/node.toml", "--node-name", "$(POD_NAME)",
+			"--node-address", fmt.Sprintf("$(POD_IP):%d", funcache.NodePort)},
 		ports: []corev1.ContainerPort{{Name: "node", ContainerPort: funcache.NodePort}, {Name: "node-metrics", ContainerPort: funcache.HealthPort}},
 		// The process takes somewhat more than its results.
 		memory: memory + memory/4 + 128<<20,
 		grace:  seconds(leave) + 15,
 		hash:   cfg.nodeHash,
+		volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: p.c.Name + "-config"}, Items: []corev1.KeyToPath{{Key: "node.toml", Path: "node.toml"}}}}}},
+		mounts: []corev1.VolumeMount{{Name: "config", MountPath: funcache.ConfigDir, ReadOnly: true}},
 	})
 	if err != nil {
 		return err
@@ -93,8 +97,8 @@ func (p *pass) cacheNodes(ctx context.Context, cfg *config) error {
 		ServiceName: name, Replicas: &size, Selector: p.selector("cache-node"), Template: *tpl,
 		// Together at the start, one at a time for changes.
 		PodManagementPolicy: appsv1.ParallelPodManagement,
-		// The others hand back what belongs to this one. Until FunCache says when that is done, give it the same time.
-		MinReadySeconds: max(15, seconds(leave)),
+		// A node is ready when it has its results back. The proxies need a moment to find it.
+		MinReadySeconds: 5,
 	}
 	return p.apply(ctx, set, p.c)
 }
@@ -105,7 +109,7 @@ func (p *pass) proxies(ctx context.Context, cfg *config) error {
 	if err := client.IgnoreNotFound(p.Live.Get(ctx, p.key(d.Name), old)); err != nil {
 		return err
 	}
-	secret, crt, err := p.certificate(ctx)
+	secret, err := p.certificate(ctx)
 	if err != nil {
 		return err
 	}
@@ -125,15 +129,14 @@ func (p *pass) proxies(ctx context.Context, cfg *config) error {
 		}
 	}
 	s := &p.c.Spec.Proxy
-	h := sha256.Sum256(append([]byte(cfg.proxyHash), crt...))
 	memory := s.LocalCache.Value()
 	parts := podParts{
-		args:  []string{"serve", "-c", funcache.ConfigDir + "/proxy.toml"},
+		args:  []string{"serve", "-c", funcache.FilesDir + "/" + proxyFile},
 		ports: []corev1.ContainerPort{{Name: "admin", ContainerPort: funcache.AdminPort}, {Name: "health", ContainerPort: funcache.HealthPort}},
-		// 14 KB for a connection was measured; with TLS and results on their way it is more.
-		memory: memory + memory/4 + 96<<20 + int64(s.MaxConnections)*(32<<10),
+		// As FunCache says: caches keep their size with all connections open and TLS on both sides.
+		memory: memory + memory/4 + 64<<20 + int64(s.MaxConnections)*(60<<10),
 		grace:  seconds(s.Drain.Delay.Duration+s.Drain.Timeout.Duration) + 15,
-		hash:   hex.EncodeToString(h[:])[:16],
+		hash:   p.restart(old, cfg),
 		volumes: []corev1.Volume{
 			{Name: "files", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: p.c.Name + "-files"}}},
 			{Name: "admin", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: p.c.Name + "-admin"}}},
@@ -155,6 +158,53 @@ func (p *pass) proxies(ctx context.Context, cfg *config) error {
 	return p.apply(ctx, d, p.c)
 }
 
+// restart gives what the template of the proxies says about its configuration. Most settings change while proxies run, and
+// FunCache says which do not. Only then there is a new value.
+func (p *pass) restart(d *appsv1.Deployment, cfg *config) string {
+	now := d.Spec.Template.Annotations[hashAnnotation]
+	if now == "" {
+		return cfg.proxyHash[:16]
+	}
+	if !deployed(d) {
+		return now
+	}
+	for _, a := range p.proxyStates() {
+		if c := &a.state.Config; c.Applied == "sha256:"+cfg.proxyHash && len(c.RestartNeeded) > 0 {
+			p.Events.Eventf(p.c, nil, corev1.EventTypeNormal, "Restart", "Reconcile", "proxies are replaced one after another, because of %s", strings.Join(c.RestartNeeded, ", "))
+			return cfg.proxyHash[:16]
+		}
+	}
+	return now
+}
+
+// hurry tells the kubelets that Secrets have changed.
+func (p *pass) hurry(ctx context.Context) error {
+	var v []string
+	for _, n := range []string{p.c.Name + "-files", p.c.Name + "-admin", p.tlsSecret()} {
+		s := &corev1.Secret{}
+		if err := client.IgnoreNotFound(p.Live.Get(ctx, p.key(n), s)); err != nil {
+			return err
+		}
+		v = append(v, or(s.ResourceVersion, "0"))
+	}
+	want := strings.Join(v, "-")
+	for i := range p.pods {
+		x := &p.pods[i]
+		if x.Labels["app.kubernetes.io/component"] != "proxy" || !x.DeletionTimestamp.IsZero() || x.Annotations[filesAnnotation] == want {
+			continue
+		}
+		old := x.DeepCopy()
+		if x.Annotations == nil {
+			x.Annotations = map[string]string{}
+		}
+		x.Annotations[filesAnnotation] = want
+		if err := client.IgnoreNotFound(p.Patch(ctx, x, client.MergeFrom(old))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func image(t *corev1.PodTemplateSpec) string {
 	for _, c := range t.Spec.Containers {
 		if c.Name == "funcache" {
@@ -174,6 +224,15 @@ func (p *pass) nodesUpdated(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return setDone(s), nil
+}
+
+// deployed: all pods run what they should, and no others are there.
+func deployed(d *appsv1.Deployment) bool {
+	if d.Spec.Replicas == nil {
+		return false
+	}
+	n, s := *d.Spec.Replicas, &d.Status
+	return s.ObservedGeneration >= d.Generation && s.UpdatedReplicas == n && s.ReadyReplicas == n && s.Replicas == n
 }
 
 func setDone(s *appsv1.StatefulSet) bool {
@@ -211,10 +270,9 @@ func (p *pass) template(component string, s *v1.PodSettings, x podParts) (*corev
 		res.Limits = corev1.ResourceList{corev1.ResourceMemory: m}
 	}
 	volumes := append([]corev1.Volume{
-		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: p.c.Name + "-config"}}}},
 		{Name: "state", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr(resource.MustParse("64Mi"))}}},
 	}, x.volumes...)
-	mounts := append([]corev1.VolumeMount{{Name: "config", MountPath: funcache.ConfigDir, ReadOnly: true}, {Name: "state", MountPath: funcache.StateDir}}, x.mounts...)
+	mounts := append([]corev1.VolumeMount{{Name: "state", MountPath: funcache.StateDir}}, x.mounts...)
 	if v := p.fdbVolume(); v != nil {
 		volumes = append(volumes, *v)
 		mounts = append(mounts, corev1.VolumeMount{Name: "fdb", MountPath: funcache.FDBDir, ReadOnly: true})
@@ -231,6 +289,13 @@ func (p *pass) template(component string, s *v1.PodSettings, x podParts) (*corev
 	probe := func(path string, every, failures int32) *corev1.Probe {
 		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr(funcache.HealthPort)}},
 			PeriodSeconds: every, FailureThreshold: failures, TimeoutSeconds: 3}
+	}
+	field := func(name, path string) corev1.EnvVar {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: path}}}
+	}
+	env := []corev1.EnvVar{field("POD_NAME", "metadata.name"), field("POD_IP", "status.podIP")}
+	if p.c.Spec.LogFormat == "JSON" {
+		env = append(env, corev1.EnvVar{Name: "FUNCACHE_LOG_FORMAT", Value: "json"})
 	}
 	t := &corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: notes},
@@ -250,7 +315,7 @@ func (p *pass) template(component string, s *v1.PodSettings, x podParts) (*corev
 			Volumes:                   volumes,
 			Containers: []corev1.Container{{
 				Name: "funcache", Image: p.c.Spec.Image, ImagePullPolicy: p.c.Spec.ImagePullPolicy, Args: x.args, Ports: x.ports,
-				Env: []corev1.EnvVar{{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}},
+				Env: env,
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr(false), ReadOnlyRootFilesystem: ptr(true),
 					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 				Resources: res, VolumeMounts: mounts,
@@ -287,7 +352,7 @@ func matchKeys(component string) []string {
 }
 
 // observe looks at what runs and sums up.
-func (p *pass) observe(ctx context.Context, admin *corev1.Secret, cfg *config) (time.Duration, error) {
+func (p *pass) observe(ctx context.Context, cfg *config) (time.Duration, error) {
 	c, s := p.c, &p.c.Status
 	d, set := &appsv1.Deployment{}, &appsv1.StatefulSet{}
 	if err := client.IgnoreNotFound(p.Live.Get(ctx, p.key(p.proxyName()), d)); err != nil {
@@ -304,34 +369,22 @@ func (p *pass) observe(ctx context.Context, admin *corev1.Secret, cfg *config) (
 	s.Proxy = v1.ComponentStatus{Size: d.Status.Replicas, Ready: d.Status.ReadyReplicas, Updated: d.Status.UpdatedReplicas, Selector: sel.String(), Image: image(&d.Spec.Template)}
 	s.CacheNodes = v1.ComponentStatus{Size: set.Status.Replicas, Ready: set.Status.ReadyReplicas, Updated: set.Status.UpdatedReplicas, Image: image(&set.Spec.Template)}
 
-	var pods corev1.PodList
-	if err := p.Live.List(ctx, &pods, client.InNamespace(c.Namespace), client.MatchingLabels{"app.kubernetes.io/name": "funcache", "app.kubernetes.io/instance": c.Name}); err != nil {
-		return 0, err
+	trouble := ""
+	for i := range p.pods {
+		if x := &p.pods[i]; x.Labels["app.kubernetes.io/component"] != "purge" {
+			trouble = or(podTrouble(x), trouble)
+		}
 	}
-	trouble, answers := "", map[string][]funcache.Status{}
-	for i := range pods.Items {
-		x := &pods.Items[i]
-		if t := podTrouble(x); t != "" {
-			trouble = t
-		}
-		// A few are enough to know.
-		if x.Labels["app.kubernetes.io/component"] == "proxy" && podReady(x) && x.DeletionTimestamp.IsZero() && len(answers) < 3 {
-			if a, err := funcache.GetStatus(ctx, x.Status.PodIP, firstLine(admin.Data["read-token"])); err == nil {
-				answers[x.Name] = a
-				if len(a) > 0 {
-					s.Version = a[0].Version
-				}
-			}
-		}
+	for _, a := range p.proxyStates() {
+		s.Version = a.state.Version
 	}
 
-	wanted, deployed := *c.Spec.Proxy.Size, d.UID != "" && d.Spec.Replicas != nil
-	current := deployed && image(&d.Spec.Template) == c.Spec.Image
-	proxiesDone := current && d.Status.ObservedGeneration >= d.Generation && d.Status.UpdatedReplicas == *d.Spec.Replicas &&
-		d.Status.ReadyReplicas == *d.Spec.Replicas && d.Status.Replicas == *d.Spec.Replicas
+	wanted := *c.Spec.Proxy.Size
+	proxiesDone := image(&d.Spec.Template) == c.Spec.Image && deployed(d)
 	nodesDone := set.UID == "" || setDone(set)
 	serving := d.Status.ReadyReplicas > 0
-	p.judge(answers, serving)
+	p.judge(cfg, serving)
+	problem := p.health(nodesDone)
 
 	if serving {
 		p.say(v1.ConditionAvailable, true, "Available", "%d proxies are ready", d.Status.ReadyReplicas)
@@ -372,6 +425,8 @@ func (p *pass) observe(ctx context.Context, admin *corev1.Secret, cfg *config) (
 			state = v1.StateInitializing
 		}
 		p.stop(state, x.Reason, "%s", x.Message)
+	case p.refused != "":
+		p.stop(v1.StateError, "ConfigurationRefused", "FunCache does not take it, and the proxies go on with the settings from before: %s", p.refused)
 	case cfg.groups == 0:
 		p.stop(v1.StateInitializing, "NoServerGroups", "proxies start with the first FunCacheServerGroup that names this cluster")
 	case !proxiesDone || !nodesDone:
@@ -382,10 +437,43 @@ func (p *pass) observe(ctx context.Context, admin *corev1.Secret, cfg *config) (
 		p.stop(state, p.said(v1.ConditionProgressing).Reason, "%s", p.said(v1.ConditionProgressing).Message)
 	default:
 		p.say(v1.ConditionReady, true, "Ready", "everything is as it should be")
-		s.State, s.Message = v1.StateReady, ""
+		s.State, s.Message = v1.StateReady, short(problem)
+		for _, g := range p.groups {
+			if x := g.g.Status.State; x == v1.StateUpdating || x == v1.StateInitializing {
+				return soon, nil
+			}
+		}
 		return usual, nil
 	}
 	return soon, nil
+}
+
+// health sums up what the pods say about themselves, and gives the worst of it.
+func (p *pass) health(nodesDone bool) string {
+	var worst *funcache.Problem
+	text := ""
+	for _, a := range p.answers {
+		if a.state == nil {
+			continue
+		}
+		for i := range a.state.Problems {
+			x := &a.state.Problems[i]
+			// Those of a group are there. The others are on their way to be solved.
+			if x.ServerGroup != nil || x.Code == "RestartNeeded" || !nodesDone && (x.Code == "CacheNodeUnavailable" || x.Code == "NoCacheNodes") ||
+				x.Code == "NoCacheNodes" && p.nodes() == 0 {
+				continue
+			}
+			if worst == nil || x.Error() && !worst.Error() {
+				worst, text = x, a.pod.Name+": "+x.Message
+			}
+		}
+	}
+	if worst == nil {
+		p.say(v1.ConditionHealthy, true, "Healthy", "proxies and cache nodes report no problem")
+		return ""
+	}
+	p.say(v1.ConditionHealthy, false, worst.Code, "%s", text)
+	return text
 }
 
 func or(a, b string) string {
@@ -441,5 +529,12 @@ func podTrouble(x *corev1.Pod) string {
 
 func lastLine(s string) string {
 	l := strings.Split(strings.TrimSpace(s), "\n")
-	return strings.TrimSpace(l[len(l)-1])
+	last := strings.TrimSpace(l[len(l)-1])
+	var x struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(last), &x) == nil && x.Message != "" {
+		return x.Message
+	}
+	return last
 }

@@ -82,6 +82,11 @@ spec:
                     - read
                     - "off"
                     type: string
+                  tls:
+                    description: |-
+                      TLS for the admin interface and the metrics of the proxies, with the certificate from tls. Otherwise tokens cross the network
+                      of the cluster as they are.
+                    type: boolean
                 type: object
               cacheNodes:
                 description: Servers that keep results for all proxies. Needs foundationdb.
@@ -1570,6 +1575,13 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: array
+              logFormat:
+                default: Text
+                description: 'JSON: one object for each line of the log.'
+                enum:
+                - Text
+                - JSON
+                type: string
               monitoring:
                 default: {}
                 properties:
@@ -2535,6 +2547,11 @@ spec:
                       Spread pods over this label of the Kubernetes nodes, as far as possible. "none" leaves it to the scheduler. Ignored with
                       affinity or topologySpreadConstraints.
                     type: string
+                  connectionMaxAge:
+                    description: |-
+                      Close connections that are older, between two transactions, so that connection pools also use proxies that were added. Never
+                      if empty.
+                    type: string
                   drain:
                     default: {}
                     description: DrainSpec says how a proxy stops.
@@ -2902,6 +2919,9 @@ spec:
             - image
             type: object
             x-kubernetes-validations:
+            - message: 'admin.tls needs a certificate: tls.mode is Off'
+              rule: '!has(self.admin) || !has(self.admin.tls) || !self.admin.tls ||
+                !has(self.tls) || !has(self.tls.mode) || self.tls.mode != ''Off'''
             - message: 'cacheNodes need foundationdb: the proxies find the nodes there.
                 Without both, each proxy has a cache of its own'
               rule: '!has(self.cacheNodes) || self.cacheNodes.size == 0 || has(self.foundationdb)'

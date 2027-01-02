@@ -19,6 +19,8 @@ const (
 	ConditionProgressing       = "Progressing"
 	ConditionFoundationDBReady = "FoundationDBReady"
 	ConditionTLSReady          = "TLSReady"
+	// Proxies and cache nodes report no problem of their own. Those of a database are at its group.
+	ConditionHealthy = "Healthy"
 )
 
 // State is the short form for people and for tools that know other operators.
@@ -35,6 +37,7 @@ const (
 )
 
 // FunCacheClusterSpec describes the tier: proxies, cache nodes, and how they find each other.
+// +kubebuilder:validation:XValidation:rule="!has(self.admin) || !has(self.admin.tls) || !self.admin.tls || !has(self.tls) || !has(self.tls.mode) || self.tls.mode != 'Off'",message="admin.tls needs a certificate: tls.mode is Off"
 // +kubebuilder:validation:XValidation:rule="!has(self.cacheNodes) || self.cacheNodes.size == 0 || has(self.foundationdb)",message="cacheNodes need foundationdb: the proxies find the nodes there. Without both, each proxy has a cache of its own"
 type FunCacheClusterSpec struct {
 	// The release of the operator that this resource was written for. Filled in by the operator if empty. A newer operator
@@ -84,6 +87,12 @@ type FunCacheClusterSpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	NetworkPolicy NetworkPolicySpec `json:"networkPolicy,omitempty"`
+
+	// JSON: one object for each line of the log.
+	// +kubebuilder:validation:Enum=Text;JSON
+	// +kubebuilder:default=Text
+	// +optional
+	LogFormat string `json:"logFormat,omitempty"`
 
 	// More settings of FunCache, in TOML, for proxies and cache nodes. Settings that belong to the operator are refused.
 	// +optional
@@ -146,6 +155,11 @@ type ProxySpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	Drain DrainSpec `json:"drain,omitempty"`
+
+	// Close connections that are older, between two transactions, so that connection pools also use proxies that were added. Never
+	// if empty.
+	// +optional
+	ConnectionMaxAge *metav1.Duration `json:"connectionMaxAge,omitempty"`
 }
 
 // DrainSpec says how a proxy stops.
@@ -293,6 +307,10 @@ type AdminSpec struct {
 	// +kubebuilder:default=read
 	// +optional
 	MCP string `json:"mcp,omitempty"`
+	// TLS for the admin interface and the metrics of the proxies, with the certificate from tls. Otherwise tokens cross the network
+	// of the cluster as they are.
+	// +optional
+	TLS bool `json:"tls,omitempty"`
 }
 
 type MonitoringSpec struct {

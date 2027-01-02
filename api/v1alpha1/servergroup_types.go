@@ -10,8 +10,10 @@ import (
 
 // Conditions of a FunCacheServerGroup, besides Ready.
 const (
-	// The group is part of the configuration that the proxies have.
+	// The group is part of the configuration.
 	ConditionAccepted = "Accepted"
+	// All proxies use the configuration as it is now.
+	ConditionApplied = "Applied"
 	// The proxies have a primary server for the group.
 	ConditionBackendReachable = "BackendReachable"
 	// Changes in the database are followed. Only with invalidation.
@@ -72,6 +74,12 @@ type FunCacheServerGroupSpec struct {
 	// are refused.
 	// +optional
 	Configuration string `json:"configuration,omitempty"`
+
+	// What happens to rules, limits and usage in FoundationDB when the group is deleted. With Retain, a later group with the same
+	// name has them again.
+	// +kubebuilder:default=Delete
+	// +optional
+	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 }
 
 type ClusterRef struct {
@@ -82,6 +90,7 @@ type ClusterRef struct {
 // +kubebuilder:validation:XValidation:rule="has(self.hosts) != has(self.hostsFrom)",message="set one of hosts and hostsFrom"
 type BackendSpec struct {
 	// Where the database is, as host:port. Everything that the proxies can reach. The port can be left out if it is the usual one.
+	// With monitor, a name that leads to several addresses, such as a headless Service, stands for all servers behind it.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=300
@@ -205,6 +214,16 @@ type Limits struct {
 	// The longest run time of a query on the database.
 	// +optional
 	DatabaseTimeout *metav1.Duration `json:"databaseTimeout,omitempty"`
+	// How long queries wait for one of the limits of the database before they fail. 10s if empty.
+	// +optional
+	DatabaseWait *metav1.Duration `json:"databaseWait,omitempty"`
+	// Only count what the limits of the database would do.
+	// +optional
+	DatabaseTrial *bool `json:"databaseTrial,omitempty"`
+	// What the cache does, in request units per second.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	RequestUnits *int64 `json:"requestUnits,omitempty"`
 }
 
 type FunCacheServerGroupStatus struct {

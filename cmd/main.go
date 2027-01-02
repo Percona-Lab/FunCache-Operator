@@ -60,9 +60,10 @@ func main() {
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &corev1.ConfigMap{}}}},
 	})
 	fail(err, "manager")
-	r := &controller.Reconciler{Client: m.GetClient(), Live: m.GetAPIReader(), Scheme: scheme, Events: m.GetEventRecorder("funcache-operator"),
-		FDBOperatorNamespace: os.Getenv("FDB_OPERATOR_NAMESPACE"), Namespace: os.Getenv("POD_NAMESPACE")}
+	r := controller.New(controller.Reconciler{Client: m.GetClient(), Live: m.GetAPIReader(), Scheme: scheme, Events: m.GetEventRecorder("funcache-operator"),
+		FDBOperatorNamespace: os.Getenv("FDB_OPERATOR_NAMESPACE"), Namespace: os.Getenv("POD_NAMESPACE")})
 	fail(r.SetupWithManager(m), "controller")
+	fail((&controller.RulesReconciler{Reconciler: r}).SetupWithManager(m), "controller of rules")
 	fail(m.AddHealthzCheck("live", healthz.Ping), "health")
 	fail(m.AddReadyzCheck("ready", healthz.Ping), "health")
 	log.Info("starting", "version", controller.Version, "namespaces", os.Getenv("WATCH_NAMESPACE"))

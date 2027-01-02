@@ -12,7 +12,7 @@ apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
 spec:
-  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  image: ghcr.io/percona-lab/funcache:27.1.2
   proxy: {size: 3, localCache: 64Mi, maxConnections: 500, drain: {delay: 10s, timeout: 30s}}
   cacheNodes: {size: 3, memory: 256Mi}
   foundationdb: {managed: {}}

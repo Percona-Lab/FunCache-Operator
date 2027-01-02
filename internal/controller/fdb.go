@@ -67,18 +67,6 @@ func (p *pass) fdbVolume() *corev1.Volume {
 	return v
 }
 
-// clusterFileMissing: the FoundationDB operator makes the cluster file empty at first, and FunCache ends when it is. So the
-// first pods wait until something is in it.
-func (p *pass) clusterFileMissing(ctx context.Context) (bool, error) {
-	v := p.fdbVolume()
-	if v == nil || p.c.Spec.FoundationDB.ClusterFileFrom != nil {
-		return false, nil
-	}
-	m := &corev1.ConfigMap{}
-	err := p.Live.Get(ctx, p.key(v.ConfigMap.Name), m)
-	return m.Data["cluster-file"] == "", client.IgnoreNotFound(err)
-}
-
 func (p *pass) foundationDB(ctx context.Context) error {
 	f := p.c.Spec.FoundationDB
 	const kind = v1.ConditionFoundationDBReady

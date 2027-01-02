@@ -1,0 +1,5 @@
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; . e/prep.sh 2>/dev/null; K="kubectl -n shop"
+n() { for p in $($K get pod -l app.kubernetes.io/component=cache-node -o jsonpath='{.items[*].status.podIP}'); do curl -s $p:3381/v1/state | jq -c '.cache_nodes[0]|[.name,(.bytes/1e6|floor),.settled]'; done | tr '\n' ' '; echo; }
+mysql -h mysql.db.svc -uroot -ptest shop 2>/dev/null -e "create table if not exists rnd (id int primary key, b longblob); set session group_concat_max_len=100000; insert ignore into rnd with recursive n as (select 1 i union all select i+1 from n where i<200), m as (select 1 j union all select j+1 from m where j<30) select i, concat($(printf "random_bytes(1000),%.0s" $(seq 29))random_bytes(1000)) from n"
+python3 e/nodes.py fill; python3 e/nodes.py again; n; t=$(date +%s)
+$K rollout restart sts cache-node >/dev/null; $K rollout status sts cache-node --timeout 150s | tail -1; echo "all replaced in $(($(date +%s)-t)) s"; n; python3 e/nodes.py after; $K top pod 2>/dev/null | grep -v fdb

@@ -14,7 +14,7 @@ import (
 var (
 	GroupVersion  = schema.GroupVersion{Group: "funcache.fundataworks.com", Version: "v1alpha1"}
 	SchemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
-		s.AddKnownTypes(GroupVersion, &FunCacheCluster{}, &FunCacheClusterList{}, &FunCacheServerGroup{}, &FunCacheServerGroupList{})
+		s.AddKnownTypes(GroupVersion, &FunCacheCluster{}, &FunCacheClusterList{}, &FunCacheServerGroup{}, &FunCacheServerGroupList{}, &FunCacheRules{}, &FunCacheRulesList{})
 		metav1.AddToGroupVersion(s, GroupVersion)
 		return nil
 	})

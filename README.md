@@ -27,7 +27,7 @@ apiVersion: funcache.fundataworks.com/v1alpha1
 kind: FunCacheCluster
 metadata: {name: cache}
 spec:
-  image: ghcr.io/percona-lab/funcache:main-cbc06685aca5
+  image: ghcr.io/percona-lab/funcache:27.1.2
   proxy: {size: 3}
 ---
 apiVersion: funcache.fundataworks.com/v1alpha1
@@ -48,14 +48,16 @@ NAME    CLUSTER   PROTOCOL   STATE   HOST                     PORT   AGE
 shop    cache     mysql      ready   shop-cache.default.svc   3306   12s
 ```
 
-Applications connect to `shop-cache` instead of the database, with the same user and password. Nothing is cached until a rule or a comment in a query [says so](https://github.com/Percona-Lab/FunCache#readme).
+Applications connect to `shop-cache` instead of the database, with the same user and password. Nothing is cached until a rule or a comment in a query [says so](https://github.com/Percona-Lab/FunCache#readme). Rules can be resources as well, `FunCacheRules`: [example](deploy/examples/rules.yaml).
+
+**Databases, limits, rules, passwords and certificates change while the proxies run.** Nobody is disconnected when a tenant comes or goes.
 
 ## Two ways to run it
 
 | | Standalone | Coordinated |
 |---|---|---|
 | Cache | each proxy has its own | shared, on cache nodes, besides a small one in each proxy |
-| Rules and limits | for each proxy; what is set live is lost with the pod | one set for all, kept |
+| Rules and limits | for each proxy; what is set live is lost with the pod, `FunCacheRules` are not | one set for all, kept |
 | Needs | nothing | FoundationDB |
 | Example | [standalone.yaml](deploy/examples/standalone.yaml) | [tier.yaml](deploy/examples/tier.yaml) |
 
