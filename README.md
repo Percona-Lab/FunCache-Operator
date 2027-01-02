@@ -9,16 +9,14 @@ It is a tier of its own, for databases that run anywhere: with any operator, on 
 ## Start
 
 ```sh
-kubectl apply --server-side -f https://raw.githubusercontent.com/Percona-Lab/FunCache-Operator/main/deploy/bundle.yaml
+kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/bundle.yaml
 ```
 
-**0.1.0 is not released yet.** Until then, this takes the image of a tested commit:
+Or with Helm:
 
 ```sh
-kubectl -n funcache-operator set image deploy/funcache-operator manager=ghcr.io/percona-lab/funcache-operator:main-594f09a32bc8
+helm install funcache-operator https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/funcache-operator-0.1.0.tgz -n funcache-operator --create-namespace
 ```
-
-Or with Helm, from a clone of this repository: `helm install funcache-operator charts/funcache-operator -n funcache-operator --create-namespace --set image.tag=main-594f09a32bc8`.
 
 Then a tier, and a database behind it:
 
@@ -64,7 +62,7 @@ Applications connect to `shop-cache` instead of the database, with the same user
 **FoundationDB** can be a cluster that you have (`foundationdb.clusterRef`, `clusterFileFrom`), or one that this operator sets up (`foundationdb.managed`). The latter needs the FoundationDB operator and three Kubernetes nodes:
 
 ```sh
-kubectl apply --server-side -f https://raw.githubusercontent.com/Percona-Lab/FunCache-Operator/main/deploy/foundationdb-operator.yaml
+kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/foundationdb-operator.yaml
 ```
 
 ## More
