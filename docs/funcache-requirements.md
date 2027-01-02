@@ -2,20 +2,19 @@
 
 For the developers of [FunCache](https://github.com/Percona-Lab/FunCache), from the [operator](design.md).
 
-**As of January 2, 2027, FunCache `3cec7b5`, which is to become 27.1.3: B3, B4 and R1 to R3 are done and [tested](#3cec7b5-before-its-release). No bug was found. Nothing here has to hold up the release; R6 would be good to have in it.**
+**As of January 2, 2027, FunCache `aa39994`, which is to become 27.1.3: B3, B4, R1 to R3, R6 and R7 are done and [tested](#3cec7b5-and-aa39994-before-the-release). Nothing here has to hold up the release.**
 
 ## Open now
 
 | | What | Why |
 |---|---|---|
-| **R6** | **`skip_invalid_groups` also as an environment variable**, such as `FUNCACHE_SKIP_INVALID_GROUPS=true`. On if either says so. And as a rule for later: a new switch that says how FunCache deals with its configuration should not only be in that configuration | while proxies are replaced with a new version, old and new ones read the same file. **Seen:** 27.1.2 does not know the setting, so it refuses the whole file (`unknown field`), and does not start with it. An older version ignores a variable that it does not know, and variables belong to the pod, as the image does. Until then the operator cannot switch it on by itself |
+| **R8** | Small: take an **empty** `FUNCACHE_SKIP_INVALID_GROUPS` as not set. Now FunCache ends with `invalid value '' for '--skip-invalid-groups'` | Compose files and templates often give `${NAME:-}`, which is empty. Our operator always gives `true`, so it does not need this |
 | **R4** | Take the fix for clients with two libraries and a coordinator name that is gone ([#14338](https://github.com/apple/foundationdb/pull/14338)) when FoundationDB releases it after 8.0.1 | until then, a managed FoundationDB cannot be upgraded safely while FunCache is connected |
-| **R7** | Small: if a setting for all groups and one in a group are misspelt at once, the message about the first has no line number any more. With only one of them it has | easier to find |
 | **R5** | Optional: a **warm start**. A new proxy fetches its most used results from the cache nodes before it is ready, for a few seconds at most. Only if measurements say that it helps | |
 
-### `3cec7b5` before its release
+### `3cec7b5` and `aa39994` before the release
 
-With the image `main-3cec7b55c01c` and version 0.1.0 of the operator, on three machines.
+With the image `main-3cec7b55c01c` and version 0.1.0 of the operator, on three machines; the last three rows with `main-aa3999492732`, on one.
 
 | | Result |
 |---|---|
@@ -28,6 +27,9 @@ With the image `main-3cec7b55c01c` and version 0.1.0 of the operator, on three m
 | The primary of three MySQL servers killed, another promoted by hand | writes again after 1.3 s |
 | A port that stays taken, tried again 10 times a second for a minute | memory grew by 1 MB at most, no more open files |
 | `overview` over MCP, `funcache_problems` | show `GroupInvalid` |
+| R6: the variable | 27.1.2 ignores it. `true`, `1`, `yes` and `on` switch it on, also if the file says `false`; `false` and `0` do not. Counts for reloads, too |
+| R6 on Kubernetes: two proxies of 27.1.2 with the variable, updated, a tenant with a mistake added, then both proxies deleted | both new ones started and the right tenant answers. The other one works 6 s after its repair |
+| R7: mistakes for all groups and in one group at once, with `local_size = "40%"` | both with the right line |
 
 ## How to use this
 
@@ -56,14 +58,14 @@ The full text of each item is in the [history of this file](https://github.com/P
 | 11 | Rules with an owner | 27.1.2 | tested |
 | 12 | `KILL` and cancel behind a load balancer, `loadBalanced=true` | 27.1.2 | tested |
 | 13 | One Galera writer for all proxies, `backend.writer` | 27.1.2 | not tested here |
-| 14 | Promises about versions | 27.1.2 | tested from 27.1.2 to `3cec7b5` |
+| 14 | Promises about versions | 27.1.2 | tested from 27.1.2 to `aa39994` |
 | 15 | Export, import and removal | 27.1.2 | removal tested |
 | 16 | Memory within a container limit | 27.1.2 | used, not tested at the limit |
 | 17 | Logs as JSON | 27.1.2 | tested |
 | 18 | TLS for the admin interface and FoundationDB | 27.1.2 | admin interface tested; FoundationDB not used yet |
 | 19 | Maximum age of connections | 27.1.2 | tested |
 | 20 | Names with several addresses, `funcache_load`, time of certificates | 27.1.2 | names tested |
-| B3, B4, R1, R2, R3 | Failed reloads are tried again; the group with the mistake; `skip_invalid_groups`; a random replica | after 27.1.2 | tested with `3cec7b5` |
+| B3, B4, R1, R2, R3, R6, R7 | Failed reloads are tried again; the group with the mistake; `skip_invalid_groups`, also as a variable; a random replica; right lines | after 27.1.2 | tested with `3cec7b5` and `aa39994` |
 
 ## Not needed
 

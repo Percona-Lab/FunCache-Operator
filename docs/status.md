@@ -37,7 +37,7 @@ On three machines (4 CPUs and 16 GB each) with k3s 1.37, FunCache 27.1.2, Founda
 | The tier deleted and made again | ready after 9 s on the FoundationDB that had stayed, with the rule from before |
 | Proxies with a full cache of 64 MB, 24 clients, results up to 400 KB | at most 93 of 174 MiB used |
 
-The files of the release were tried once more after they had been built: `bundle.yaml`, `foundationdb-operator.yaml`, and the chart from its address. The coming FunCache 27.1.3 works with this version, too: [what was tested](funcache-requirements.md#3cec7b5-before-its-release).
+The files of the release were tried once more after they had been built: `bundle.yaml`, `foundationdb-operator.yaml`, and the chart from its address. The coming FunCache 27.1.3 works with this version, too: [what was tested](funcache-requirements.md#3cec7b5-and-aa39994-before-the-release).
 
 The API, and what the operator does with mistakes, with Secrets that change or are missing, and with names that are taken, is tested on each commit against a real API server.
 
