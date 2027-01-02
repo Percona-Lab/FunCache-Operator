@@ -1,5 +1,5 @@
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27 AS build
-ARG TARGETOS TARGETARCH VERSION=0.1.0
+ARG TARGETOS TARGETARCH VERSION=0.1.1
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

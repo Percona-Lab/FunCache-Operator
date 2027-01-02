@@ -37,7 +37,7 @@ import (
 )
 
 // Version of the operator, set when it is built.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 const manager = "funcache-operator"
 

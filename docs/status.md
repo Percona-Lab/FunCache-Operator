@@ -1,4 +1,4 @@
-# Status of version 0.1.0
+# Status of version 0.1.1
 
 January 2, 2027. Experimental: `v1alpha1` may change, and nobody has run this in production.
 
@@ -41,7 +41,7 @@ The files of the release were tried once more after they had been built: `bundle
 
 The API, and what the operator does with mistakes, with Secrets that change or are missing, and with names that are taken, is tested on each commit against a real API server.
 
-## After 0.1.0, not released yet
+## New in 0.1.1
 
 With [FunCache 27.1.3](funcache-requirements.md#2713), on the same kind of machines:
 

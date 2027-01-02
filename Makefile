@@ -1,5 +1,5 @@
 # make: everything that a commit needs
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 IMG ?= ghcr.io/percona-lab/funcache-operator:$(VERSION)
 CONTROLLER_GEN = go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST = go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25

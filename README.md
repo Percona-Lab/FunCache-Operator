@@ -9,13 +9,13 @@ It is a tier of its own, for databases that run anywhere: with any operator, on 
 ## Start
 
 ```sh
-kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/bundle.yaml
+kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.1/bundle.yaml
 ```
 
 Or with Helm:
 
 ```sh
-helm install funcache-operator https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/funcache-operator-0.1.0.tgz -n funcache-operator --create-namespace
+helm install funcache-operator https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.1/funcache-operator-0.1.1.tgz -n funcache-operator --create-namespace
 ```
 
 Then a tier, and a database behind it:
@@ -62,7 +62,7 @@ Applications connect to `shop-cache` instead of the database, with the same user
 **FoundationDB** can be a cluster that you have (`foundationdb.clusterRef`, `clusterFileFrom`), or one that this operator sets up (`foundationdb.managed`). The latter needs the FoundationDB operator and three Kubernetes nodes:
 
 ```sh
-kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.0/foundationdb-operator.yaml
+kubectl apply --server-side -f https://github.com/Percona-Lab/FunCache-Operator/releases/download/v0.1.1/foundationdb-operator.yaml
 ```
 
 ## More

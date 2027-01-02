@@ -70,7 +70,7 @@ kind: FunCacheCluster
 metadata:
   name: cache
 spec:
-  crVersion: 0.1.0              # filled in by the operator if empty
+  crVersion: 0.1.1              # filled in by the operator if empty
   image: ghcr.io/percona-lab/funcache:27.1.3
   pause: false
 
