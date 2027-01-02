@@ -24,3 +24,5 @@ Scripts as they were run by hand on January 1 and 2, 2027, on three machines wit
 | `final.sh` | a mistake in a new tier, maximum age of connections, then `more.sh` and `fill.sh` |
 | `helm.sh` | the chart in place of the bundle; the tier removed and made again |
 | `fill.sh` | memory with full caches |
+| `alone-mistakes.sh` | FunCache by itself, without the operator: configurations with mistakes, `skip_invalid_groups` |
+| `skip.sh` | new tiers with one right and one wrong group, with and without `skip_invalid_groups` |

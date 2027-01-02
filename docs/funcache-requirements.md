@@ -2,26 +2,32 @@
 
 For the developers of [FunCache](https://github.com/Percona-Lab/FunCache), from the [operator](design.md).
 
-**As of January 2, 2027, FunCache 27.1.2. Everything that was asked for here is done, except for the optional warm start. Thank you.** The operator uses nearly all of it, and [the two were tested together](status.md). What follows is what we found while doing that.
+**As of January 2, 2027, FunCache `3cec7b5`, which is to become 27.1.3: B3, B4 and R1 to R3 are done and [tested](#3cec7b5-before-its-release). No bug was found. Nothing here has to hold up the release; R6 would be good to have in it.**
 
 ## Open now
 
-### Bugs
-
-| | What happens | What should happen |
-|---|---|---|
-| **B3** | **With `reload_interval`, a reload that failed is not tried again.** If the new configuration names a file that is not there yet, such as `monitor.password_file` or `backend.ca`, the reload fails, rightly. But when the file comes, nothing happens: FunCache waits for another hash of the configuration itself (`look` in `src/reload.rs` compares with `seen`, which is also set after a failure). The process keeps its old settings until somebody asks. **Seen** with the image 27.1.2: the error stayed 8 s after the file had come, also after `touch`, and `POST /v1/reload` repaired it at once. Kubernetes updates each mounted Secret and ConfigMap at a time of its own, so this order is usual there. Our operator avoids it by keeping everything in one Secret | try again at each interval while the last attempt has failed, or when a file that the configuration names has changed. Log it only if the error is a different one |
-| **B4** | `docs/running.md`: an empty line splits the table at the top, so its last three rows (logs, TLS, connection pools) are not shown as a table. Below, "an operator is being designed": it exists | |
-
-### Requests, the most useful first
-
 | | What | Why |
 |---|---|---|
-| **R1** | **Say which server group an error in the configuration belongs to**, always, and for programs: for example `config.error_group` in `/v1/state`, `null` if it is not about a group. Now, "group shop: …" is in the text for some errors. For an unknown or misspelt setting it has only a line number: `TOML parse error at line 20, column 1 … unknown field \`colour\``. If easy: all groups with errors, and not only the first | the operator takes back the settings of the tenant who made the mistake, so that the others can go on changing theirs. Without the name it has to take back all that have changed since the last time |
-| **R2** | **Start without the groups that are wrong**, as a choice: `[reload] skip_invalid_groups = true`, or whatever fits. The others work, and the wrong ones are a problem `GroupInvalid` in `/v1/state`. The same for a reload | when a process starts, one mistake of one tenant ends it for all of them. The operator can only put back settings that worked once, so a new tier with one wrong group does not start |
-| **R3** | **Among replicas with equally few sessions, take a random one.** `replica()` in `src/topology.rs` takes the first one. **Seen:** 12 of 12 sessions one after another went to the same of two replicas | with many proxies and few sessions in each, all of them choose the same replica |
+| **R6** | **`skip_invalid_groups` also as an environment variable**, such as `FUNCACHE_SKIP_INVALID_GROUPS=true`. On if either says so. And as a rule for later: a new switch that says how FunCache deals with its configuration should not only be in that configuration | while proxies are replaced with a new version, old and new ones read the same file. **Seen:** 27.1.2 does not know the setting, so it refuses the whole file (`unknown field`), and does not start with it. An older version ignores a variable that it does not know, and variables belong to the pod, as the image does. Until then the operator cannot switch it on by itself |
 | **R4** | Take the fix for clients with two libraries and a coordinator name that is gone ([#14338](https://github.com/apple/foundationdb/pull/14338)) when FoundationDB releases it after 8.0.1 | until then, a managed FoundationDB cannot be upgraded safely while FunCache is connected |
+| **R7** | Small: if a setting for all groups and one in a group are misspelt at once, the message about the first has no line number any more. With only one of them it has | easier to find |
 | **R5** | Optional: a **warm start**. A new proxy fetches its most used results from the cache nodes before it is ready, for a few seconds at most. Only if measurements say that it helps | |
+
+### `3cec7b5` before its release
+
+With the image `main-3cec7b55c01c` and version 0.1.0 of the operator, on three machines.
+
+| | Result |
+|---|---|
+| A whole tier from 27.1.2 to this, cache nodes first, under load | 33,625 transactions, none broken, 49 s |
+| A tenant added, given a wrong setting, repaired and deleted under load | 17,768 transactions, nobody disconnected |
+| B3: a password file and a CA that come later | in use within 2.5 s, with a look each second. The error is in the log once |
+| R1 | `error_group` and `errors` are right for misspelt settings, missing files and ports that are taken, for several groups at once as well |
+| R2: start and reload with a wrong group | the others work, also when settings for all of them change at the same time. Repaired groups come back by themselves. In a new tier on Kubernetes, the right group answers and the wrong one shows its mistake |
+| R3: 12 sessions one after another, two replicas | 5 and 7 |
+| The primary of three MySQL servers killed, another promoted by hand | writes again after 1.3 s |
+| A port that stays taken, tried again 10 times a second for a minute | memory grew by 1 MB at most, no more open files |
+| `overview` over MCP, `funcache_problems` | show `GroupInvalid` |
 
 ## How to use this
 
@@ -45,18 +51,19 @@ The full text of each item is in the [history of this file](https://github.com/P
 | 6 | Cluster file on a read-only mount, client library 8.0 | 27.1.2 | tested |
 | 7 | Cache nodes: a name apart from the address | 27.1.2 | tested |
 | 8 | Cache nodes: ready means refilled | 27.1.2 | tested: nothing was lost |
-| 9 | Reload without a restart | 27.1.2 | tested: no client was disconnected. Open: B3 |
-| 10 | State for programs | 27.1.2 | tested. Open: R1 |
+| 9 | Reload without a restart | 27.1.2 | tested: no client was disconnected. B3: `3cec7b5` |
+| 10 | State for programs | 27.1.2 | tested. R1: `3cec7b5` |
 | 11 | Rules with an owner | 27.1.2 | tested |
 | 12 | `KILL` and cancel behind a load balancer, `loadBalanced=true` | 27.1.2 | tested |
 | 13 | One Galera writer for all proxies, `backend.writer` | 27.1.2 | not tested here |
-| 14 | Promises about versions | 27.1.2 | tested from 27.1.2 to `6631323` |
+| 14 | Promises about versions | 27.1.2 | tested from 27.1.2 to `3cec7b5` |
 | 15 | Export, import and removal | 27.1.2 | removal tested |
 | 16 | Memory within a container limit | 27.1.2 | used, not tested at the limit |
 | 17 | Logs as JSON | 27.1.2 | tested |
 | 18 | TLS for the admin interface and FoundationDB | 27.1.2 | admin interface tested; FoundationDB not used yet |
 | 19 | Maximum age of connections | 27.1.2 | tested |
 | 20 | Names with several addresses, `funcache_load`, time of certificates | 27.1.2 | names tested |
+| B3, B4, R1, R2, R3 | Failed reloads are tried again; the group with the mistake; `skip_invalid_groups`; a random replica | after 27.1.2 | tested with `3cec7b5` |
 
 ## Not needed
 
